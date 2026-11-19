@@ -4,6 +4,7 @@ import { type ImageRequest } from './queue';
 
 export type BridgeStatus = {
   protocol: number;
+  binary_upload?: boolean;
   fingerprint: string;
   paused: boolean;
   queued: number;
@@ -43,6 +44,7 @@ const delay = (signal: AbortSignal) =>
   });
 
 export class BridgeClient {
+  private binaryUpload = false;
   readonly baseUrl: string;
   readonly config: BridgeConfig;
 
@@ -70,7 +72,10 @@ export class BridgeClient {
       noCheckCode: true,
       fetch: false,
       ...details,
-      headers: { Authorization: `Bearer ${this.config.token}` },
+      headers: {
+        ...details.headers,
+        Authorization: `Bearer ${this.config.token}`,
+      },
     });
     if (res.status !== 200) {
       const data = res.response;
@@ -87,35 +92,37 @@ export class BridgeClient {
     const status = await this.api<BridgeStatus>('/status', { signal });
     if (status.protocol !== 1 || !status.fingerprint)
       throw new Error('Unsupported chaiNNer image service.');
+    this.binaryUpload = status.binary_upload === true;
     return status;
   }
 
-  async process({
-    source,
-    id,
-    priority,
-    signal,
-    onState,
-  }: ImageRequest): Promise<Blob> {
+  async process(imageRequest: ImageRequest): Promise<Blob> {
+    const { source, id, signal, onState } = imageRequest;
     onState('downloading');
     const blob = await downloadImg(source, { signal, noTip: true });
     signal.throwIfAborted();
-    const form = new FormData();
-    form.append('image', blob, 'page');
-    form.append('request_id', id);
-    form.append('priority', String(priority));
+    const form = this.binaryUpload ? undefined : new FormData();
+    form?.append('image', blob, 'page');
+    form?.append('request_id', id);
     const deadline = Date.now() + 10 * 60_000;
     let job: BridgeJob;
     while (true) {
       signal.throwIfAborted();
       try {
         onState('uploading');
-        job = await this.api<BridgeJob>('/jobs', {
+        const { priority } = imageRequest;
+        form?.set('priority', String(priority));
+        const route = form
+          ? '/jobs'
+          : `/jobs?request_id=${encodeURIComponent(id)}&priority=${priority}`;
+        job = await this.api<BridgeJob>(route, {
           method: 'POST',
-          data: form,
+          data: form ?? blob,
+          headers: form ? {} : { 'Content-Type': 'application/octet-stream' },
           timeout: 60_000,
           signal,
         });
+        if (job.state === 'queued') imageRequest.onSubmitted?.(priority);
         break;
       } catch (error) {
         if (

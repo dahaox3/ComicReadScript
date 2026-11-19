@@ -117,7 +117,8 @@ createEffectOn(
         responseType: 'blob',
         retryFetch: true,
         signal: controller.signal,
-        timeout: undefined,
+        // Progress resets the inactivity timer above. A slow, active transfer can finish.
+        timeout: 0,
         noTip: true,
         headers,
         onerror: () => handleImgError(url),

@@ -76,6 +76,44 @@ describe('chaiNNer client', () => {
     ]);
   });
 
+  it('sends the original bytes and latest priority to a capable service', async () => {
+    const client = new BridgeClient(config);
+    const original = new Blob(['original'], { type: 'image/png' });
+    transport.request
+      .mockResolvedValueOnce(
+        response(200, {
+          protocol: 1,
+          fingerprint: 'work',
+          binary_upload: true,
+        }),
+      )
+      .mockResolvedValueOnce(response(200, { state: 'ready' }))
+      .mockResolvedValueOnce(response(200, original));
+    await client.status();
+    let priority = 8;
+    transport.downloadImg.mockImplementationOnce(() => {
+      priority = 0;
+      return Promise.resolve(original);
+    });
+    await client.process({
+      source: 'blob:page',
+      id: 'page',
+      get priority() {
+        return priority;
+      },
+      signal: new AbortController().signal,
+      onState: vi.fn<(state: string) => void>(),
+    });
+    expect(transport.request.mock.calls[1][0]).toMatch(
+      /request_id=page&priority=0$/u,
+    );
+    expect(transport.request.mock.calls[1][1].data).toBe(original);
+    expect(transport.request.mock.calls[1][1].headers).toMatchObject({
+      'Content-Type': 'application/octet-stream',
+      Authorization: `Bearer ${config.token}`,
+    });
+  });
+
   it('stops retrying when the reading window cancels the job', async () => {
     const client = new BridgeClient(config);
     const controller = new AbortController();

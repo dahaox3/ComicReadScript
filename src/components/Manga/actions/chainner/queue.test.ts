@@ -76,12 +76,32 @@ describe('chaiNNer reading window', () => {
   it('does not duplicate work and promotes a prefetched page', () => {
     const state = setup();
     state.queue.reconcile([target('page', 'original', 4)], new Set(['page']));
+    const [{ request }] = state.pending;
+    const atUpload = request.priority;
     state.queue.reconcile([target('page')], new Set(['page']));
+    expect(request.priority).toBe(0);
+    expect(state.reprioritize).not.toHaveBeenCalled();
+    request.onSubmitted?.(atUpload);
     expect(state.process).toHaveBeenCalledOnce();
     expect(state.reprioritize).toHaveBeenCalledWith(
       state.pending[0].request.id,
       0,
     );
+    state.queue.dispose();
+  });
+
+  it('reads an available original Blob without changing the page identity', async () => {
+    const state = setup();
+    const page = target('https://example/page');
+    state.queue.reconcile(
+      [{ ...page, downloadSource: 'blob:original' }],
+      new Set([page.url]),
+    );
+    expect(state.pending[0].request.source).toBe('blob:original');
+    state.pending[0].resolve(new Blob());
+    await vi.waitFor(() => expect(state.onResult).toHaveBeenCalledOnce());
+    state.queue.reconcile([page], new Set([page.url]));
+    expect(state.process).toHaveBeenCalledOnce();
     state.queue.dispose();
   });
 

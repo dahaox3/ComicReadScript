@@ -3,7 +3,7 @@
 // @name:en         ComicRead chaiNNer
 // @name:ru         ComicRead chaiNNer
 // @namespace       dahaox3/ComicReadScript/chainner
-// @version         12.15.0-chainner.2
+// @version         12.15.0-chainner.3
 // @description     为漫画站增加双页阅读、翻译等优化体验的增强功能。百合会（记录阅读历史、自动签到等）、百合会新站、E-Hentai（关联外站、快捷收藏、标签染色、识别广告页等）、nhentai（彻底屏蔽漫画、无限滚动）、Yurifans（自动签到）、拷贝漫画(copymanga)（显示最后阅读记录、解锁隐藏漫画）、再漫画、漫画柜(manhuagui)、动漫屋(dm5)、mangabz、komiic、無限動漫、绅士漫画(wnacg)、禁漫天堂、NoyAcg、熱辣漫畫、hanime1、E-Hentai 镜像站、hitomi、hdoujin、SchaleNetwork、nude-moon、HentaiZap、IMHentai、HentaiEra、HentaiEnvy、EAHentai、HentaiNexus、AsmHentai、3Hentai、MangaDex、welovemanga、kisslove(klz9)、Pawchive、kemono、nekohouse、Pixiv、微博、明日方舟泰拉记事社、Postimages、ニコニコ漫画、最前線、芸能ヌード、Suwayomi、LANraragi
 // @description:en  Add dual-page reading, translation and other enhancements to comic sites. E-Hentai (Associate nhentai, Quick favorite, Colorize tags, Floating tag list, etc.) | nhentai (Totally block comics, Auto page turning) | E-Hentai 镜像站 | hitomi | hdoujin | SchaleNetwork | nude-moon | HentaiZap | IMHentai | HentaiEra | HentaiEnvy | EAHentai | HentaiNexus | AsmHentai | 3Hentai | Pawchive | kemono | nekohouse | MangaDex | welovemanga | kisslove(klz9)
 // @description:ru  Добавляет расширенные функции для удобства на сайт, такие как двухстраничный режим и перевод.
@@ -27,21 +27,22 @@
 // @connect         127.0.0.1
 // @connect         *
 // @connect         api.2024manga.com
-// @connect         www.manga2025.com
-// @connect         mapi.hotmangasg.com
-// @connect         mapi.hotmangasf.com
-// @connect         mapi.hotmangasd.com
 // @connect         api.manga2025.com
 // @connect         m.manga2025.com
+// @connect         mapi.hotmangasf.com
+// @connect         mapi.hotmangasd.com
 // @connect         mapi.elfgjfghkk.club
+// @connect         mapi.hotmangasg.com
 // @connect         www.manga2026.xyz
 // @connect         mapi.fgjfghkkcenter.club
 // @connect         mapi.fgjfghkk.club
+// @connect         www.manga2025.com
 // @connect         api.mangacopy.com
-// @connect         api.copy4000.com
-// @connect         api.copy3000.com
 // @connect         api.2026copy.com
+// @connect         api.copy3000.com
 // @connect         mapi.copy20.com
+// @connect         api.copy4000.com
+// @connect         api.copy5000.com
 // @grant           GM_addElement
 // @grant           GM_getResourceText
 // @grant           GM_xmlhttpRequest
@@ -3078,7 +3079,7 @@ const xmlHttpRequest = (details) => new Promise((resolve, reject) => {
 		abort?.abort();
 	};
 	const abortListener = () => cancel(new DOMException("Request aborted", "AbortError"));
-	const timer = setTimeout(() => cancel(new DOMException("Request timed out", "TimeoutError")), details.timeout ?? 1e4);
+	const timer = details.timeout === 0 ? void 0 : setTimeout(() => cancel(new DOMException("Request timed out", "TimeoutError")), details.timeout ?? 1e4);
 	const handleError = (error) => {
 		if (settled) return;
 		settled = true;
@@ -3136,6 +3137,11 @@ const readBlobWithProgress = async (res, onprogress) => {
 	}
 	return new Blob(chunks);
 };
+const requestSignal = ({ timeout, signal }) => {
+	if (timeout === 0) return signal;
+	const deadline = AbortSignal.timeout(timeout ?? 1e4);
+	return signal ? AbortSignal.any([signal, deadline]) : deadline;
+};
 /** 发起请求 */
 const request = async (url, details = {}, retryNum = 0, errorNum = 0) => {
 	const headers = { Referer: location.href };
@@ -3148,7 +3154,7 @@ const request = async (url, details = {}, retryNum = 0, errorNum = 0) => {
 				headers,
 				body: details.data,
 				...details,
-				signal: details.signal ? AbortSignal.any([details.signal, AbortSignal.timeout(details.timeout ?? 1e4)]) : AbortSignal.timeout(details.timeout ?? 1e4)
+				signal: requestSignal(details)
 			});
 			if (!details.noCheckCode && res.status !== 200) {
 				helper.log.error(errorText, res);
@@ -5490,7 +5496,7 @@ helper.createEffectOn(() => new Set(loadState.loadingUrlSet), (downImgList, prev
 			responseType: "blob",
 			retryFetch: true,
 			signal: controller.signal,
-			timeout: void 0,
+			timeout: 0,
 			noTip: true,
 			headers: request.downloadImgHeaders,
 			onerror: () => handleImgError(url),
@@ -6417,6 +6423,7 @@ const delay = (signal) => new Promise((resolve, reject) => {
 	if (signal.aborted) aborted();
 });
 var BridgeClient = class {
+	binaryUpload = false;
 	baseUrl;
 	config;
 	constructor(config) {
@@ -6433,7 +6440,10 @@ var BridgeClient = class {
 			noCheckCode: true,
 			fetch: false,
 			...details,
-			headers: { Authorization: \`Bearer \${this.config.token}\` }
+			headers: {
+				...details.headers,
+				Authorization: \`Bearer \${this.config.token}\`
+			}
 		});
 		if (res.status !== 200) {
 			const data = res.response;
@@ -6445,31 +6455,37 @@ var BridgeClient = class {
 	async status(signal) {
 		const status = await this.api("/status", { signal });
 		if (status.protocol !== 1 || !status.fingerprint) throw new Error("Unsupported chaiNNer image service.");
+		this.binaryUpload = status.binary_upload === true;
 		return status;
 	}
-	async process({ source, id, priority, signal, onState }) {
+	async process(imageRequest) {
+		const { source, id, signal, onState } = imageRequest;
 		onState("downloading");
 		const blob = await request.downloadImg(source, {
 			signal,
 			noTip: true
 		});
 		signal.throwIfAborted();
-		const form = new FormData();
-		form.append("image", blob, "page");
-		form.append("request_id", id);
-		form.append("priority", String(priority));
+		const form = this.binaryUpload ? void 0 : new FormData();
+		form?.append("image", blob, "page");
+		form?.append("request_id", id);
 		const deadline = Date.now() + 6e5;
 		let job;
 		while (true) {
 			signal.throwIfAborted();
 			try {
 				onState("uploading");
-				job = await this.api("/jobs", {
+				const { priority } = imageRequest;
+				form?.set("priority", String(priority));
+				const route = form ? "/jobs" : \`/jobs?request_id=\${encodeURIComponent(id)}&priority=\${priority}\`;
+				job = await this.api(route, {
 					method: "POST",
-					data: form,
+					data: form ?? blob,
+					headers: form ? {} : { "Content-Type": "application/octet-stream" },
 					timeout: 6e4,
 					signal
 				});
+				if (job.state === "queued") imageRequest.onSubmitted?.(priority);
 				break;
 			} catch (error) {
 				if (!(error instanceof BridgeHttpError) || ![429, 503].includes(error.status) || Date.now() >= deadline) throw error;
@@ -6547,6 +6563,19 @@ var ReadingQueue = class {
 			revoke: (url) => URL.revokeObjectURL(url)
 		};
 	}
+	async syncPriority(task) {
+		if (task.updating || task.submittedPriority === void 0) return;
+		task.updating = true;
+		try {
+			while (!task.controller.signal.aborted && task.submittedPriority !== task.priority) {
+				const { priority } = task;
+				await this.processor.reprioritize(task.id, priority);
+				task.submittedPriority = priority;
+			}
+		} catch {} finally {
+			task.updating = false;
+		}
+	}
 	reconcile(targets, retainUrls) {
 		this.desired = new Map(targets.map((target) => [target.key, target]));
 		for (const [key, task] of this.tasks) {
@@ -6559,7 +6588,7 @@ var ReadingQueue = class {
 				this.attempted.delete(key);
 			} else if (task.priority !== target.priority) {
 				task.priority = target.priority;
-				this.processor.reprioritize(task.id, target.priority).catch(() => {});
+				this.syncPriority(task);
 			}
 		}
 		for (const [key, result] of this.results) if (!retainUrls.has(result.target.url) || !key.endsWith("\\0original") && !this.desired.has(key)) {
@@ -6583,14 +6612,21 @@ var ReadingQueue = class {
 				id,
 				controller,
 				priority: target.priority,
+				updating: false,
 				target
 			};
 			this.tasks.set(target.key, task);
 			this.onState(target, "queued");
 			this.processor.process({
-				source: target.source,
+				source: target.downloadSource ?? target.source,
 				id,
-				priority: target.priority,
+				get priority() {
+					return task.priority;
+				},
+				onSubmitted: (priority) => {
+					task.submittedPriority = priority;
+					this.syncPriority(task);
+				},
 				signal: controller.signal,
 				onState: (state) => {
 					if (this.tasks.get(target.key) === task) this.onState(target, state);
@@ -6790,6 +6826,7 @@ helper.createEffectOn(() => {
 			return {
 				url,
 				source: variant(img),
+				blobUrl: img.blobUrl,
 				loaded: img.loadType === "loaded",
 				waitingTranslation: img.translationType === "wait",
 				priority: current.has(index) ? 0 : index + 1
@@ -6802,6 +6839,7 @@ helper.createEffectOn(() => {
 		key: \`\${img.url}\\0\${img.source}\`,
 		url: img.url,
 		source: img.source === "original" ? img.url : img.source,
+		downloadSource: img.source === "original" ? img.blobUrl : void 0,
 		priority: img.priority
 	})) : [];
 	if (!enabled || images.length === 0) {
@@ -11141,7 +11179,7 @@ const mobileApi = new class {
 		webp: "1",
 		region: "1",
 		"User-Agent": "COPY/3.0.0",
-		version: "3.1.0",
+		version: "3.1.1",
 		source: "copyApp",
 		referer: "com.copymanga.app-3.0.0",
 		Authorization: token ? \`Token \${token}\` : ""
@@ -11153,10 +11191,11 @@ const mobileApi = new class {
 	}, ...args);
 	eachGet = (url, details) => request.eachApi(url, [
 		"https://api.mangacopy.com",
-		"https://api.copy4000.com",
-		"https://api.copy3000.com",
 		"https://api.2026copy.com",
-		"https://mapi.copy20.com"
+		"https://api.copy3000.com",
+		"https://mapi.copy20.com",
+		"https://api.copy4000.com",
+		"https://api.copy5000.com"
 	], {
 		responseType: "json",
 		headers: {
@@ -11186,16 +11225,16 @@ const pcApi = new class {
 	}, ...args);
 	eachGet = (url, details) => request.eachApi(url, [
 		"https://api.2024manga.com",
-		"https://www.manga2025.com",
-		"https://mapi.hotmangasg.com",
-		"https://mapi.hotmangasf.com",
-		"https://mapi.hotmangasd.com",
 		"https://api.manga2025.com",
 		"https://m.manga2025.com",
+		"https://mapi.hotmangasf.com",
+		"https://mapi.hotmangasd.com",
 		"https://mapi.elfgjfghkk.club",
+		"https://mapi.hotmangasg.com",
 		"https://www.manga2026.xyz",
 		"https://mapi.fgjfghkkcenter.club",
-		"https://mapi.fgjfghkk.club"
+		"https://mapi.fgjfghkk.club",
+		"https://www.manga2025.com"
 	], {
 		responseType: "json",
 		headers: this.headers,
@@ -21501,8 +21540,6 @@ try {
 			});
 			break;
 		}
-		case "www.wnacg.buzz":
-		case "www.wnacg.site":
 		case "www.wnacg.com":
 		case "wnacg.com":
 			selfImport("site/wnacg");

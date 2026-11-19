@@ -51,8 +51,9 @@ pnpm check
 pnpm test --run
 ```
 
-核心代码集中在 `actions/chainner`。`client.ts` 使用现有 request/downloadImg
-发送 multipart 图片、轮询结果并取消任务；`queue.ts` 独立管理阅读窗口、
+核心代码集中在 `actions/chainner`。有原图 Blob 时直接复用。
+`client.ts` 向新版服务上传图片字节，向旧版服务发送 multipart，再按任务 ID 领取结果。
+`queue.ts` 管理阅读窗口、
 请求代次与 Blob 生命周期；`index.ts` 对接 Solid 状态及原翻译流程。
 服务协议和缓存语义见 chaiNNer 的 `COMICREAD.md`。
 
@@ -63,5 +64,5 @@ CI 不需要真实网站 Cookie、模型权重或 GPU。
 构建请使用隔离副本，避免清空开发中的 dist；将 `dist/index.js` 复制为
 根目录 `ComicRead.user.js`，`dist/adguard.js` 复制为 `ComicRead-AdGuard.user.js`。
 保留上游 AGPL-3.0-or-later 许可证与作者署名。
-同一上游版本内再次发布时，递增 `scripts/lib/ctx.ts` 中的 `-chainner.1`
+同一上游版本内再次发布时，递增 `scripts/lib/ctx.ts` 中的 `-chainner.N`
 后缀，让油猴能识别新版本。

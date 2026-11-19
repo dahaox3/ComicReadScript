@@ -1,6 +1,7 @@
 /** Reading-window scheduling, isolated from Solid and the network for testing. */
 export type ReadingTarget = {
   key: string;
+  downloadSource?: string;
   url: string;
   source: string;
   priority: number;
@@ -17,6 +18,7 @@ export type ImageRequest = {
   id: string;
   priority: number;
   signal: AbortSignal;
+  onSubmitted?: (priority: number) => void;
   onState: (state: string) => void;
 };
 type QueueOptions = {
@@ -51,17 +53,18 @@ export const readingWindow = (
   ];
 };
 
+type Task = {
+  id: string;
+  controller: AbortController;
+  priority: number;
+  submittedPriority?: number;
+  updating: boolean;
+  target: ReadingTarget;
+};
+
 export class ReadingQueue {
   private desired = new Map<string, ReadingTarget>();
-  private readonly tasks = new Map<
-    string,
-    {
-      id: string;
-      controller: AbortController;
-      priority: number;
-      target: ReadingTarget;
-    }
-  >();
+  private readonly tasks = new Map<string, Task>();
   private readonly results = new Map<
     string,
     { url: string; target: ReadingTarget }
@@ -85,6 +88,25 @@ export class ReadingQueue {
     };
   }
 
+  private async syncPriority(task: Task) {
+    if (task.updating || task.submittedPriority === undefined) return;
+    task.updating = true;
+    try {
+      while (
+        !task.controller.signal.aborted &&
+        task.submittedPriority !== task.priority
+      ) {
+        const { priority } = task;
+        await this.processor.reprioritize(task.id, priority);
+        task.submittedPriority = priority;
+      }
+    } catch {
+      // An already completed or cancelled subscription no longer needs promotion.
+    } finally {
+      task.updating = false;
+    }
+  }
+
   reconcile(targets: ReadingTarget[], retainUrls: Set<string>) {
     this.desired = new Map(targets.map((target) => [target.key, target]));
     for (const [key, task] of this.tasks) {
@@ -97,9 +119,7 @@ export class ReadingQueue {
         this.attempted.delete(key);
       } else if (task.priority !== target.priority) {
         task.priority = target.priority;
-        void this.processor
-          .reprioritize(task.id, target.priority)
-          .catch(() => {});
+        void this.syncPriority(task);
       }
     }
     for (const [key, result] of this.results) {
@@ -127,14 +147,26 @@ export class ReadingQueue {
       this.attempted.add(target.key);
       const id = crypto.randomUUID();
       const controller = new AbortController();
-      const task = { id, controller, priority: target.priority, target };
+      const task: Task = {
+        id,
+        controller,
+        priority: target.priority,
+        updating: false,
+        target,
+      };
       this.tasks.set(target.key, task);
       this.onState(target, 'queued');
       void this.processor
         .process({
-          source: target.source,
+          source: target.downloadSource ?? target.source,
           id,
-          priority: target.priority,
+          get priority() {
+            return task.priority;
+          },
+          onSubmitted: (priority) => {
+            task.submittedPriority = priority;
+            void this.syncPriority(task);
+          },
           signal: controller.signal,
           onState: (state) => {
             if (this.tasks.get(target.key) === task)

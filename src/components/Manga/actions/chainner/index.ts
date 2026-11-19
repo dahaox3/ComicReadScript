@@ -238,6 +238,7 @@ createEffectOn(
         return {
           url,
           source: variant(img),
+          blobUrl: img.blobUrl,
           loaded: img.loadType === 'loaded',
           waitingTranslation: img.translationType === 'wait',
           priority: current.has(index) ? 0 : index + 1,
@@ -254,6 +255,7 @@ createEffectOn(
             key: `${img.url}\0${img.source}`,
             url: img.url,
             source: img.source === 'original' ? img.url : img.source,
+            downloadSource: img.source === 'original' ? img.blobUrl : undefined,
             priority: img.priority,
           }))
       : [];

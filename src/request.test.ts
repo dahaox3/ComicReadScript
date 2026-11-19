@@ -77,6 +77,47 @@ describe('gM request cancellation cleanup', () => {
     expect(aborted).toHaveBeenCalledOnce();
   });
 
+  it('allows a progress-monitored GM download to run past ten seconds', async () => {
+    vi.useFakeTimers();
+    let complete = () => {};
+    const aborted = vi.fn<() => void>();
+    const progress = vi.fn<() => void>();
+    vi.stubGlobal(
+      'GM_xmlhttpRequest',
+      (details: Tampermonkey.Request<unknown>) => {
+        const response = {
+          status: 200,
+          response: new Blob(['image']),
+          responseText: '',
+        } as Tampermonkey.Response<unknown>;
+        let loaded = 0;
+        const interval = setInterval(() => {
+          loaded += 1;
+          const event = {
+            loaded,
+            total: 12,
+          } as Tampermonkey.ProgressResponse<unknown>;
+          details.onprogress?.call(event, event);
+        }, 1000);
+        complete = () => {
+          clearInterval(interval);
+          details.onload?.call(response, response);
+        };
+        return { abort: aborted };
+      },
+    );
+    const result = request('https://images.invalid/slow.png', {
+      timeout: 0,
+      fetch: false,
+      onprogress: progress,
+    });
+    await vi.advanceTimersByTimeAsync(12_000);
+    complete();
+    await expect(result).resolves.toHaveProperty('status', 200);
+    expect(progress).toHaveBeenCalledTimes(12);
+    expect(aborted).not.toHaveBeenCalled();
+  });
+
   it('ends a stalled GM request even if the manager never reports timeout or abort', async () => {
     vi.useFakeTimers();
     const aborted = vi.fn<() => void>();

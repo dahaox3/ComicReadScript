@@ -43,10 +43,13 @@ const xmlHttpRequest = <T = any>(
     };
     const abortListener = () =>
       cancel(new DOMException('Request aborted', 'AbortError'));
-    const timer = setTimeout(
-      () => cancel(new DOMException('Request timed out', 'TimeoutError')),
-      details.timeout ?? 10_000,
-    );
+    const timer =
+      details.timeout === 0
+        ? undefined
+        : setTimeout(
+            () => cancel(new DOMException('Request timed out', 'TimeoutError')),
+            details.timeout ?? 10_000,
+          );
     const handleError = (error?: Tampermonkey.ErrorResponse) => {
       if (settled) return;
       settled = true;
@@ -114,6 +117,15 @@ const readBlobWithProgress = async (
   return new Blob(chunks);
 };
 
+const requestSignal = ({
+  timeout,
+  signal,
+}: Pick<RequestDetails<unknown>, 'timeout' | 'signal'>) => {
+  if (timeout === 0) return signal;
+  const deadline = AbortSignal.timeout(timeout ?? 10_000);
+  return signal ? AbortSignal.any([signal, deadline]) : deadline;
+};
+
 /** 发起请求 */
 // oxlint-disable-next-line max-params
 export const request = async <T = any>(
@@ -138,12 +150,7 @@ export const request = async <T = any>(
         headers,
         body: details.data,
         ...details,
-        signal: details.signal
-          ? AbortSignal.any([
-              details.signal,
-              AbortSignal.timeout(details.timeout ?? 10_000),
-            ])
-          : AbortSignal.timeout(details.timeout ?? 10_000),
+        signal: requestSignal(details),
       });
       if (!details.noCheckCode && res.status !== 200) {
         log.error(errorText, res);
