@@ -3,7 +3,7 @@
 // @name:en         ComicRead chaiNNer
 // @name:ru         ComicRead chaiNNer
 // @namespace       dahaox3/ComicReadScript/chainner
-// @version         12.15.0-chainner.3
+// @version         12.15.0-chainner.4
 // @description     为漫画站增加双页阅读、翻译等优化体验的增强功能。百合会（记录阅读历史、自动签到等）、百合会新站、E-Hentai（关联外站、快捷收藏、标签染色、识别广告页等）、nhentai（彻底屏蔽漫画、无限滚动）、Yurifans（自动签到）、拷贝漫画(copymanga)（显示最后阅读记录、解锁隐藏漫画）、再漫画、漫画柜(manhuagui)、动漫屋(dm5)、mangabz、komiic、無限動漫、绅士漫画(wnacg)、禁漫天堂、NoyAcg、熱辣漫畫、hanime1、E-Hentai 镜像站、hitomi、hdoujin、SchaleNetwork、nude-moon、HentaiZap、IMHentai、HentaiEra、HentaiEnvy、EAHentai、HentaiNexus、AsmHentai、3Hentai、MangaDex、welovemanga、kisslove(klz9)、Pawchive、kemono、nekohouse、Pixiv、微博、明日方舟泰拉记事社、Postimages、ニコニコ漫画、最前線、芸能ヌード、Suwayomi、LANraragi
 // @description:en  Add dual-page reading, translation and other enhancements to comic sites. E-Hentai (Associate nhentai, Quick favorite, Colorize tags, Floating tag list, etc.) | nhentai (Totally block comics, Auto page turning) | E-Hentai 镜像站 | hitomi | hdoujin | SchaleNetwork | nude-moon | HentaiZap | IMHentai | HentaiEra | HentaiEnvy | EAHentai | HentaiNexus | AsmHentai | 3Hentai | Pawchive | kemono | nekohouse | MangaDex | welovemanga | kisslove(klz9)
 // @description:ru  Добавляет расширенные функции для удобства на сайт, такие как двухстраничный режим и перевод.
@@ -53,11 +53,8 @@
 // @match           *://www.8comic.com/*
 // @match           *://www.wnacg.com/*
 // @match           *://wnacg.com/*
-// @match           *://18comic.ink/*
+// @match           *://jmcomic-zzz.one/*
 // @match           *://jmcomic-zzz.org/*
-// @match           *://comic18j-susu.com/*
-// @match           *://comic18j-nico.work/*
-// @match           *://comic18j-neo.com/*
 // @match           *://18comic.org/*
 // @match           *://18comic.vip/*
 // @match           *://noymanga.com/*
@@ -117,22 +114,22 @@
 // @connect         127.0.0.1
 // @connect         *
 // @connect         api.2024manga.com
-// @connect         api.manga2025.com
-// @connect         m.manga2025.com
-// @connect         mapi.hotmangasf.com
-// @connect         mapi.hotmangasd.com
 // @connect         mapi.elfgjfghkk.club
-// @connect         mapi.hotmangasg.com
 // @connect         www.manga2026.xyz
 // @connect         mapi.fgjfghkkcenter.club
-// @connect         mapi.fgjfghkk.club
+// @connect         api.manga2025.com
+// @connect         m.manga2025.com
+// @connect         mapi.hotmangasg.com
+// @connect         mapi.hotmangasd.com
 // @connect         www.manga2025.com
+// @connect         mapi.fgjfghkk.club
+// @connect         mapi.hotmangasf.com
 // @connect         api.mangacopy.com
-// @connect         api.2026copy.com
-// @connect         api.copy3000.com
-// @connect         mapi.copy20.com
 // @connect         api.copy4000.com
 // @connect         api.copy5000.com
+// @connect         api.copy3000.com
+// @connect         api.2026copy.com
+// @connect         mapi.copy20.com
 // @grant           GM_getValue
 // @grant           GM_setValue
 // @grant           GM_addElement
@@ -638,11 +635,12 @@ var en_default = {
 		"webgpu_tip": "Unable to upscale images using WebGPU, processing will be slower"
 	},
 	chainner: {
-		"title": "chaiNNer local upscale",
+		"title": "chaiNNer upscale",
 		"provider": "Upscale backend",
 		"browser": "Built-in browser",
 		"server_url": "Service URL",
 		"token": "Access token",
+		"lan": "LAN access needs no token",
 		"preload": "Pages ahead",
 		"test": "Test connection",
 		"retry": "Reconnect / retry",
@@ -1042,6 +1040,7 @@ var ru_default = {
 		"browser": "Встроенный",
 		"server_url": "Адрес сервиса",
 		"token": "Токен доступа",
+		"lan": "В локальной сети токен не нужен",
 		"preload": "Страниц вперёд",
 		"test": "Проверить связь",
 		"retry": "Повторить",
@@ -1436,11 +1435,12 @@ var zh_default = {
 		"webgpu_tip": "无法使用 WebGPU 放大图片，处理速度将变慢"
 	},
 	chainner: {
-		"title": "chaiNNer 本机超分",
+		"title": "chaiNNer 超分",
 		"provider": "超分后端",
 		"browser": "浏览器内置",
 		"server_url": "服务地址",
 		"token": "访问令牌",
+		"lan": "局域网连接免令牌",
 		"preload": "预处理后续张数",
 		"test": "测试连接",
 		"retry": "重新连接／重试",
@@ -6492,6 +6492,15 @@ const initWorker = helper.once(() => {
 });
 //#endregion
 //#region src/components/Manga/actions/chainner/client.ts
+const privateIPv4 = (hostname) => /^(?:10\\.\\d+|172\\.(?:1[6-9]|2\\d|3[01])|192\\.168)\\.\\d+\\.\\d+$/u.test(hostname);
+const isLanBridge = (serverUrl) => {
+	try {
+		const url = new URL(serverUrl);
+		return url.protocol === "http:" && !url.username && !url.password && privateIPv4(url.hostname);
+	} catch {
+		return false;
+	}
+};
 var BridgeHttpError = class extends Error {
 	status;
 	constructor(status, message) {
@@ -6515,12 +6524,15 @@ const delay = (signal) => new Promise((resolve, reject) => {
 var BridgeClient = class {
 	binaryUpload = false;
 	baseUrl;
-	config;
+	lan;
+	token;
 	constructor(config) {
-		this.config = { ...config };
 		const url = new URL(config.serverUrl);
-		if (url.protocol !== "http:" || !["127.0.0.1", "localhost"].includes(url.hostname) || url.username || url.password || config.token.length < 16) throw new Error("Use a local HTTP address and a token of at least 16 characters.");
+		this.lan = isLanBridge(config.serverUrl);
+		if (url.protocol !== "http:" || url.username || url.password || !this.lan && !["127.0.0.1", "localhost"].includes(url.hostname)) throw new Error("Use a local HTTP address or a private LAN IPv4 address.");
+		if (!this.lan && config.token.length < 16) throw new Error("Use an access token of at least 16 characters.");
 		this.baseUrl = url.origin;
+		this.token = this.lan ? "" : config.token;
 	}
 	async api(path, details = {}) {
 		const res = await request.request(\`\${this.baseUrl}/v1\${path}\`, {
@@ -6529,10 +6541,11 @@ var BridgeClient = class {
 			noTip: true,
 			noCheckCode: true,
 			fetch: false,
+			...this.lan ? { anonymous: true } : {},
 			...details,
 			headers: {
 				...details.headers,
-				Authorization: \`Bearer \${this.config.token}\`
+				...this.token ? { Authorization: \`Bearer \${this.token}\` } : {}
 			}
 		});
 		if (res.status !== 200) {
@@ -6746,7 +6759,8 @@ var ReadingQueue = class {
 //#endregion
 //#region src/components/Manga/actions/chainner/index.ts
 const [chainnerReaderVisible, setChainnerReaderVisible] = solid_js.createSignal(false);
-const isChainnerUpscale = () => chainnerReaderVisible() && !store.isMobile && store.option.imgRecognition.upscale && store.option.upscaleProvider === "chainner";
+const canUseChainner = () => !store.isMobile || typeof GM_xmlhttpRequest === "function";
+const isChainnerUpscale = () => chainnerReaderVisible() && canUseChainner() && store.option.imgRecognition.upscale && store.option.upscaleProvider === "chainner";
 const variant = (img) => img.translationType === "show" && img.translationUrl ? img.translationUrl : "original";
 const chainnerImageUrl = (img) => {
 	if (!isChainnerUpscale()) return;
@@ -8762,6 +8776,7 @@ const SettingsItemButton = (props) => {
 //#region src/components/Manga/components/SettingChainner.tsx
 var _tmpl$$11 = /*#__PURE__*/ solid_js_web.template(\`<input type=url>\`);
 var _tmpl$2$4 = /*#__PURE__*/ solid_js_web.template(\`<input type=password autocomplete=off>\`);
+const lan = () => isLanBridge(store.option.chainner.serverUrl);
 const SettingChainner = () => [
 	solid_js_web.createComponent(SettingsItem, {
 		get name() {
@@ -8776,17 +8791,29 @@ const SettingChainner = () => [
 			return _el$;
 		}
 	}),
-	solid_js_web.createComponent(SettingsItem, {
-		get name() {
-			return helper.t("chainner.token");
+	solid_js_web.createComponent(solid_js.Show, {
+		get when() {
+			return !lan();
 		},
-		style: { display: "block" },
+		get fallback() {
+			return solid_js_web.createComponent(SettingsItem, { get name() {
+				return helper.t("chainner.lan");
+			} });
+		},
 		get children() {
-			var _el$2 = _tmpl$2$4();
-			solid_js_web.addEventListener(_el$2, "change", (event) => setOption("chainner", "token", event.currentTarget.value.trim()));
-			solid_js_web.effect(() => solid_js_web.setAttribute(_el$2, "aria-label", helper.t("chainner.token")));
-			solid_js_web.effect(() => _el$2.value = store.option.chainner.token);
-			return _el$2;
+			return solid_js_web.createComponent(SettingsItem, {
+				get name() {
+					return helper.t("chainner.token");
+				},
+				style: { display: "block" },
+				get children() {
+					var _el$2 = _tmpl$2$4();
+					solid_js_web.addEventListener(_el$2, "change", (event) => setOption("chainner", "token", event.currentTarget.value.trim()));
+					solid_js_web.effect(() => solid_js_web.setAttribute(_el$2, "aria-label", helper.t("chainner.token")));
+					solid_js_web.effect(() => _el$2.value = store.option.chainner.token);
+					return _el$2;
+				}
+			});
 		}
 	}),
 	solid_js_web.createComponent(SettingsItemNumber, {
@@ -8820,13 +8847,20 @@ const SettingChainner = () => [
 			return solid_js_web.createComponent(refresh_default, {});
 		}
 	}),
-	solid_js_web.createComponent(SettingsItemButton, {
-		get name() {
-			return helper.t("chainner.clear_cache");
+	solid_js_web.createComponent(solid_js.Show, {
+		get when() {
+			return !lan();
 		},
-		onClick: () => void clearChainnerCache(),
 		get children() {
-			return solid_js_web.createComponent(delete_sweep_default, {});
+			return solid_js_web.createComponent(SettingsItemButton, {
+				get name() {
+					return helper.t("chainner.clear_cache");
+				},
+				onClick: () => void clearChainnerCache(),
+				get children() {
+					return solid_js_web.createComponent(delete_sweep_default, {});
+				}
+			});
 		}
 	}),
 	solid_js_web.createComponent(SettingsItem, { get name() {
@@ -9717,7 +9751,7 @@ const defaultSettingList = () => [
 		}),
 		solid_js_web.createComponent(solid_js.Show, {
 			get when() {
-				return !store.isMobile;
+				return canUseChainner();
 			},
 			get children() {
 				return [
@@ -9734,7 +9768,7 @@ const defaultSettingList = () => [
 							return helper.t("upscale.title");
 						},
 						get disabled() {
-							return solid_js_web.memo(() => store.option.upscaleProvider !== "chainner")() && (!store.option.imgRecognition.enabled || !store.supportUpscaleImage);
+							return solid_js_web.memo(() => store.option.upscaleProvider !== "chainner")() && (store.isMobile || !store.option.imgRecognition.enabled || !store.supportUpscaleImage);
 						},
 						get value() {
 							return store.option.imgRecognition.upscale;
@@ -10060,7 +10094,7 @@ const defaultButtonList = [
 			return store.option.imgRecognition.upscale;
 		},
 		get hidden() {
-			return store.isMobile;
+			return solid_js_web.memo(() => !!store.isMobile)() && (store.option.upscaleProvider !== "chainner" || !canUseChainner());
 		},
 		onClick: switchUpscale,
 		get children() {
@@ -10507,6 +10541,7 @@ exports.bindOption = bindOption;
 exports.bindRef = bindRef;
 exports.bindScrollTop = bindScrollTop;
 exports.bound = bound;
+exports.canUseChainner = canUseChainner;
 exports.cancelTurnAnimation = cancelTurnAnimation;
 exports.chainnerConnection = chainnerConnection;
 exports.chainnerImageUrl = chainnerImageUrl;
@@ -11281,11 +11316,11 @@ const mobileApi = new class {
 	}, ...args);
 	eachGet = (url, details) => request.eachApi(url, [
 		"https://api.mangacopy.com",
-		"https://api.2026copy.com",
-		"https://api.copy3000.com",
-		"https://mapi.copy20.com",
 		"https://api.copy4000.com",
-		"https://api.copy5000.com"
+		"https://api.copy5000.com",
+		"https://api.copy3000.com",
+		"https://api.2026copy.com",
+		"https://mapi.copy20.com"
 	], {
 		responseType: "json",
 		headers: {
@@ -11315,16 +11350,16 @@ const pcApi = new class {
 	}, ...args);
 	eachGet = (url, details) => request.eachApi(url, [
 		"https://api.2024manga.com",
-		"https://api.manga2025.com",
-		"https://m.manga2025.com",
-		"https://mapi.hotmangasf.com",
-		"https://mapi.hotmangasd.com",
 		"https://mapi.elfgjfghkk.club",
-		"https://mapi.hotmangasg.com",
 		"https://www.manga2026.xyz",
 		"https://mapi.fgjfghkkcenter.club",
+		"https://api.manga2025.com",
+		"https://m.manga2025.com",
+		"https://mapi.hotmangasg.com",
+		"https://mapi.hotmangasd.com",
+		"https://www.manga2025.com",
 		"https://mapi.fgjfghkk.club",
-		"https://www.manga2025.com"
+		"https://mapi.hotmangasf.com"
 	], {
 		responseType: "json",
 		headers: this.headers,

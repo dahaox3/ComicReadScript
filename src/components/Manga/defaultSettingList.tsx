@@ -15,6 +15,7 @@ import { supportWorker } from 'userscript/supportWorker';
 import {
   autoPageNum,
   bindOption,
+  canUseChainner,
   isDoubleMode,
   isScrollMode,
   isUseAutoScale,
@@ -521,7 +522,7 @@ export const defaultSettingList: () => SettingList = () => [
           }
           value={store.option.imgRecognition.keepMargin}
         />
-        <Show when={!store.isMobile}>
+        <Show when={canUseChainner()}>
           <SettingsItemSelect
             name={t('chainner.provider')}
             options={[
@@ -534,7 +535,8 @@ export const defaultSettingList: () => SettingList = () => [
             name={t('upscale.title')}
             disabled={
               store.option.upscaleProvider !== 'chainner' &&
-              (!store.option.imgRecognition.enabled ||
+              (store.isMobile ||
+                !store.option.imgRecognition.enabled ||
                 !store.supportUpscaleImage)
             }
             value={store.option.imgRecognition.upscale}

@@ -19,6 +19,23 @@ export type BridgeJob = {
 
 export type BridgeConfig = { serverUrl: string; token: string };
 
+const privateIPv4 = (hostname: string) =>
+  /^(?:10\.\d+|172\.(?:1[6-9]|2\d|3[01])|192\.168)\.\d+\.\d+$/u.test(hostname);
+
+export const isLanBridge = (serverUrl: string) => {
+  try {
+    const url = new URL(serverUrl);
+    return (
+      url.protocol === 'http:' &&
+      !url.username &&
+      !url.password &&
+      privateIPv4(url.hostname)
+    );
+  } catch {
+    return false;
+  }
+};
+
 export class BridgeHttpError extends Error {
   readonly status: number;
 
@@ -46,22 +63,25 @@ const delay = (signal: AbortSignal) =>
 export class BridgeClient {
   private binaryUpload = false;
   readonly baseUrl: string;
-  readonly config: BridgeConfig;
+  readonly lan: boolean;
+  private readonly token: string;
 
   constructor(config: BridgeConfig) {
-    this.config = { ...config };
     const url = new URL(config.serverUrl);
+    this.lan = isLanBridge(config.serverUrl);
     if (
       url.protocol !== 'http:' ||
-      !['127.0.0.1', 'localhost'].includes(url.hostname) ||
       url.username ||
       url.password ||
-      config.token.length < 16
+      (!this.lan && !['127.0.0.1', 'localhost'].includes(url.hostname))
     )
       throw new Error(
-        'Use a local HTTP address and a token of at least 16 characters.',
+        'Use a local HTTP address or a private LAN IPv4 address.',
       );
+    if (!this.lan && config.token.length < 16)
+      throw new Error('Use an access token of at least 16 characters.');
     this.baseUrl = url.origin;
+    this.token = this.lan ? '' : config.token;
   }
 
   async api<T>(path: string, details: RequestDetails<T> = {}): Promise<T> {
@@ -71,10 +91,11 @@ export class BridgeClient {
       noTip: true,
       noCheckCode: true,
       fetch: false,
+      ...(this.lan ? { anonymous: true } : {}),
       ...details,
       headers: {
         ...details.headers,
-        Authorization: `Bearer ${this.config.token}`,
+        ...(this.token ? { Authorization: `Bearer ${this.token}` } : {}),
       },
     });
     if (res.status !== 200) {

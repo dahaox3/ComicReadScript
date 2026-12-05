@@ -2,6 +2,7 @@ import MdDeleteSweep from '@material-design-icons/svg/round/delete_sweep.svg';
 import MdLink from '@material-design-icons/svg/round/link.svg';
 import MdRefresh from '@material-design-icons/svg/round/refresh.svg';
 import { t } from 'helper';
+import { Show } from 'solid-js';
 
 import {
   chainnerConnection,
@@ -9,11 +10,14 @@ import {
   retryChainner,
   testChainner,
 } from '../actions/chainner';
+import { isLanBridge } from '../actions/chainner/client';
 import { setOption } from '../actions/helper';
 import { store } from '../store';
 import { SettingsItem } from './SettingsItem';
 import { SettingsItemButton } from './SettingsItemButton';
 import { SettingsItemNumber } from './SettingsItemNumber';
+
+const lan = () => isLanBridge(store.option.chainner.serverUrl);
 
 export const SettingChainner = () => (
   <>
@@ -27,17 +31,19 @@ export const SettingChainner = () => (
         }
       />
     </SettingsItem>
-    <SettingsItem name={t('chainner.token')} style={{ display: 'block' }}>
-      <input
-        type="password"
-        autocomplete="off"
-        aria-label={t('chainner.token')}
-        value={store.option.chainner.token}
-        on:change={(event) =>
-          setOption('chainner', 'token', event.currentTarget.value.trim())
-        }
-      />
-    </SettingsItem>
+    <Show when={!lan()} fallback={<SettingsItem name={t('chainner.lan')} />}>
+      <SettingsItem name={t('chainner.token')} style={{ display: 'block' }}>
+        <input
+          type="password"
+          autocomplete="off"
+          aria-label={t('chainner.token')}
+          value={store.option.chainner.token}
+          on:change={(event) =>
+            setOption('chainner', 'token', event.currentTarget.value.trim())
+          }
+        />
+      </SettingsItem>
+    </Show>
     <SettingsItemNumber
       name={t('chainner.preload')}
       step={1}
@@ -61,12 +67,14 @@ export const SettingChainner = () => (
     <SettingsItemButton name={t('chainner.retry')} onClick={retryChainner}>
       <MdRefresh />
     </SettingsItemButton>
-    <SettingsItemButton
-      name={t('chainner.clear_cache')}
-      onClick={() => void clearChainnerCache()}
-    >
-      <MdDeleteSweep />
-    </SettingsItemButton>
+    <Show when={!lan()}>
+      <SettingsItemButton
+        name={t('chainner.clear_cache')}
+        onClick={() => void clearChainnerCache()}
+      >
+        <MdDeleteSweep />
+      </SettingsItemButton>
+    </Show>
     <SettingsItem name={chainnerConnection() || t('chainner.help')} />
     <SettingsItem name={t('chainner.progress_legend')} />
   </>

@@ -370,11 +370,12 @@
     "webgpu_tip": "Unable to upscale images using WebGPU, processing will be slower"
   },
   "chainner": {
-    "title": "chaiNNer local upscale",
+    "title": "chaiNNer upscale",
     "provider": "Upscale backend",
     "browser": "Built-in browser",
     "server_url": "Service URL",
     "token": "Access token",
+    "lan": "LAN access needs no token",
     "preload": "Pages ahead",
     "test": "Test connection",
     "retry": "Reconnect / retry",

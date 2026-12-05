@@ -370,11 +370,12 @@
     "webgpu_tip": "无法使用 WebGPU 放大图片，处理速度将变慢"
   },
   "chainner": {
-    "title": "chaiNNer 本机超分",
+    "title": "chaiNNer 超分",
     "provider": "超分后端",
     "browser": "浏览器内置",
     "server_url": "服务地址",
     "token": "访问令牌",
+    "lan": "局域网连接免令牌",
     "preload": "预处理后续张数",
     "test": "测试连接",
     "retry": "重新连接／重试",

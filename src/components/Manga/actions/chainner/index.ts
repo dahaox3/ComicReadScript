@@ -11,9 +11,11 @@ import { ReadingQueue, type ReadingTarget, readingWindow } from './queue';
 
 export const [chainnerReaderVisible, setChainnerReaderVisible] =
   createSignal(false);
+export const canUseChainner = () =>
+  !store.isMobile || typeof GM_xmlhttpRequest === 'function';
 export const isChainnerUpscale = () =>
   chainnerReaderVisible() &&
-  !store.isMobile &&
+  canUseChainner() &&
   store.option.imgRecognition.upscale &&
   store.option.upscaleProvider === 'chainner';
 

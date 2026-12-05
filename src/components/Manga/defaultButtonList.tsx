@@ -17,6 +17,7 @@ import { type Component, Show, createSignal } from 'solid-js';
 import { IconButton } from '../IconButton';
 import {
   allowBatchTranslation,
+  canUseChainner,
   doubleClickZoom,
   handleScrollModeZoom,
   isOnePageMode,
@@ -159,7 +160,7 @@ export const defaultButtonList: ToolbarButtonList = [
       />
     </Show>
   ),
-  // 超分：始终提供桌面入口，不依赖翻译或图像识别总开关。
+  // 超分入口不依赖翻译或图像识别总开关。
   () => (
     <IconButton
       tip={t(
@@ -168,7 +169,10 @@ export const defaultButtonList: ToolbarButtonList = [
           : 'upscale.enable',
       )}
       enabled={store.option.imgRecognition.upscale}
-      hidden={store.isMobile}
+      hidden={
+        store.isMobile &&
+        (store.option.upscaleProvider !== 'chainner' || !canUseChainner())
+      }
       onClick={switchUpscale}
       children={<MdAutoAwesome />}
     />

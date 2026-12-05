@@ -41,6 +41,32 @@ describe('chaiNNer client', () => {
       () => new BridgeClient({ ...config, serverUrl: 'https://example.com' }),
     ).toThrow('local HTTP address');
     expect(() => new BridgeClient({ ...config, token: '' })).toThrow('token');
+    expect(
+      () =>
+        new BridgeClient({ ...config, serverUrl: 'http://192.168.test:5004' }),
+    ).toThrow('local HTTP address');
+    expect(
+      () =>
+        new BridgeClient({ ...config, serverUrl: 'http://172.32.0.1:5004' }),
+    ).toThrow('local HTTP address');
+  });
+
+  it('uses privileged LAN requests without sending the saved local token', async () => {
+    const serverUrl = 'http://192.168.1.12:5004';
+    transport.request.mockResolvedValue(
+      response(200, { protocol: 1, fingerprint: 'same-workflow' }),
+    );
+    await new BridgeClient({ serverUrl, token: '' }).status();
+    await new BridgeClient({ ...config, serverUrl }).status();
+    for (const [url, options] of transport.request.mock.calls) {
+      expect(url).toBe(`${serverUrl}/v1/status`);
+      expect(options).toMatchObject({
+        anonymous: true,
+        fetch: false,
+        headers: {},
+      });
+      expect(options.headers).not.toHaveProperty('Authorization');
+    }
   });
 
   it('retries queue backpressure without re-downloading or changing request identity', async () => {
