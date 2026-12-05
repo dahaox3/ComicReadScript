@@ -1,7 +1,10 @@
 /** Reading-window scheduling, isolated from Solid and the network for testing. */
+export type ChapterPage = { chapter: string; page: number; pageCount: number };
+
 export type ReadingTarget = {
   key: string;
   downloadSource?: string;
+  chapterPage?: ChapterPage;
   url: string;
   source: string;
   priority: number;
@@ -15,6 +18,7 @@ export type ImageProcessor = {
 
 export type ImageRequest = {
   source: string;
+  chapterPage?: ChapterPage;
   id: string;
   priority: number;
   signal: AbortSignal;
@@ -159,6 +163,7 @@ export class ReadingQueue {
       void this.processor
         .process({
           source: target.downloadSource ?? target.source,
+          chapterPage: target.chapterPage,
           id,
           get priority() {
             return task.priority;

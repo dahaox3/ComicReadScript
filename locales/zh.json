@@ -386,6 +386,8 @@
     "paused": "chaiNNer 已暂停",
     "downloading": "正在下载超分原图／译图",
     "uploading": "正在上传至 chaiNNer",
+    "requesting": "正在向 Colab 提交章节链接",
+    "colab_help": "使用 Apps Script 的 /exec 地址和手机令牌。Colab 按章节链接取原图。",
     "receiving": "正在接收超分结果",
     "progress_legend": "进度条：紫色已完成，浅紫处理中，红色失败；译图同时显示绿色翻译状态。",
     "queued": "等待超分",

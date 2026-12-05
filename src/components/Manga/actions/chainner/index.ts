@@ -5,7 +5,7 @@ import { createSignal } from 'solid-js';
 import { setState, store } from '../../store';
 import { type ComicImg } from '../../store/image';
 import { activePage } from '../memo';
-import { BridgeClient } from './client';
+import { BridgeClient, BridgeHttpError, isColabRelay } from './client';
 import { clearChainnerProgress } from './progress';
 import { ReadingQueue, type ReadingTarget, readingWindow } from './queue';
 
@@ -40,6 +40,7 @@ let completionVersion = '';
 let configuration = '';
 let generation = 0;
 let heartbeat: ReturnType<typeof setInterval> | undefined;
+let reconnect: ReturnType<typeof setTimeout> | undefined;
 let targets: ReadingTarget[] = [];
 let retainUrls = new Set<string>();
 const [retryVersion, setRetryVersion] = createSignal(0);
@@ -96,7 +97,9 @@ const makeQueue = (processor: BridgeClient) =>
 const stop = () => {
   generation += 1;
   if (heartbeat) clearInterval(heartbeat);
+  if (reconnect) clearTimeout(reconnect);
   heartbeat = undefined;
+  reconnect = undefined;
   queue?.dispose();
   setState((state) => {
     for (const img of Object.values(state.imgMap)) {
@@ -126,6 +129,18 @@ window.addEventListener('pageshow', (event) => {
   if (event.persisted) retryChainner();
 });
 
+const retryRemoteConnection = (key: string, error: unknown) => {
+  if (
+    !isColabRelay(store.option.chainner.serverUrl) ||
+    !(error instanceof BridgeHttpError) ||
+    ![429, 503].includes(error.status)
+  )
+    return;
+  reconnect = setTimeout(() => {
+    if (configuration === key && isChainnerUpscale()) void start(key);
+  }, 10_000);
+};
+
 const start = async (key: string) => {
   stop();
   const current = generation;
@@ -141,40 +156,46 @@ const start = async (key: string) => {
     queue.reconcile(targets, retainUrls);
     setChainnerConnection(t('chainner.connected'));
     let checking = false;
-    heartbeat = setInterval(() => {
-      if (checking) return;
-      checking = true;
-      void processor
-        .status()
-        .then((next) => {
-          if (current !== generation) return;
-          if (next.fingerprint !== fingerprint) {
-            ({ fingerprint } = next);
-            syncCompletionVersion(processor, fingerprint);
-            queue?.dispose();
-            queue = makeQueue(processor);
-            queue.reconcile(targets, retainUrls);
-          }
-          return setChainnerConnection(
-            t(next.paused ? 'chainner.paused' : 'chainner.connected'),
-          );
-        })
-        .catch((error: unknown) => {
-          if (current !== generation) return;
-          stop();
-          setChainnerConnection(
-            `${t('chainner.failed')}: ${(error as Error).message}`,
-          );
-        })
-        .finally(() => {
-          checking = false;
-        });
-    }, 5000);
+    heartbeat = setInterval(
+      () => {
+        if (checking) return;
+        checking = true;
+        void processor
+          .status()
+          .then((next) => {
+            if (current !== generation) return;
+            if (next.fingerprint !== fingerprint) {
+              ({ fingerprint } = next);
+              syncCompletionVersion(processor, fingerprint);
+              queue?.dispose();
+              queue = makeQueue(processor);
+              queue.reconcile(targets, retainUrls);
+            }
+            return setChainnerConnection(
+              t(next.paused ? 'chainner.paused' : 'chainner.connected'),
+            );
+          })
+          .catch((error: unknown) => {
+            if (current !== generation) return;
+            stop();
+            setChainnerConnection(
+              `${t('chainner.failed')}: ${(error as Error).message}`,
+            );
+            retryRemoteConnection(key, error);
+          })
+          .finally(() => {
+            checking = false;
+          });
+      },
+      processor.remote ? 20_000 : 5000,
+    );
   } catch (error) {
-    if (current === generation)
+    if (current === generation) {
       setChainnerConnection(
         `${t('chainner.failed')}: ${(error as Error).message}`,
       );
+      retryRemoteConnection(key, error);
+    }
   }
 };
 
@@ -210,10 +231,14 @@ createEffectOn(
   () => {
     const enabled = isChainnerUpscale();
     const config = store.option.chainner;
+    const remote = isColabRelay(config.serverUrl);
+    const chapter = remote ? window.location.href : '';
+    const pageCount = store.imgList.length;
     const key = JSON.stringify([
       enabled,
       config.serverUrl,
       config.token,
+      chapter,
       retryVersion(),
     ]);
     const visible = store.option.scrollMode.enabled
@@ -234,6 +259,7 @@ createEffectOn(
     return {
       enabled,
       key,
+      remote,
       images: indexes.map((index) => {
         const url = store.imgList[index];
         const img = store.imgMap[url];
@@ -243,21 +269,29 @@ createEffectOn(
           blobUrl: img.blobUrl,
           loaded: img.loadType === 'loaded',
           waitingTranslation: img.translationType === 'wait',
+          chapterPage: remote
+            ? { chapter, page: index + 1, pageCount }
+            : undefined,
           priority: current.has(index) ? 0 : index + 1,
         };
       }),
     };
   },
-  ({ enabled, key, images }) => {
+  ({ enabled, key, remote, images }) => {
     retainUrls = new Set(images.map((img) => img.url));
     targets = enabled
       ? images
-          .filter((img) => img.loaded && !img.waitingTranslation)
+          .filter((img) =>
+            remote
+              ? img.source === 'original'
+              : img.loaded && !img.waitingTranslation,
+          )
           .map((img) => ({
             key: `${img.url}\0${img.source}`,
             url: img.url,
             source: img.source === 'original' ? img.url : img.source,
             downloadSource: img.source === 'original' ? img.blobUrl : undefined,
+            chapterPage: img.chapterPage,
             priority: img.priority,
           }))
       : [];

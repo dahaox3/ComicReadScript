@@ -1,5 +1,9 @@
 # chaiNNer 阅读超分
 
+也可以使用 [Colab 远程超分笔记本](https://github.com/dahaox3/OpenComic/blob/copymanga-comments/colab/REMOTE.md)。
+服务地址填写 Apps Script 部署后的 `/exec` 地址，访问令牌填写手机令牌。
+手机发送公开章节链接和页序，Colab 自行取图并回传超分结果。
+
 在设置的“图像识别”分组中，将“超分后端”选为 **chaiNNer 本机超分**，
 开启图像放大，填写本机服务地址和访问令牌，点击“测试连接”。
 chaiNNer 后端不依赖图像识别总开关，也不需要浏览器支持 WebGPU。

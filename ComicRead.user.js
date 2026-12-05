@@ -3,7 +3,7 @@
 // @name:en         ComicRead chaiNNer
 // @name:ru         ComicRead chaiNNer
 // @namespace       dahaox3/ComicReadScript/chainner
-// @version         12.15.0-chainner.4
+// @version         12.15.0-chainner.5
 // @description     为漫画站增加双页阅读、翻译等优化体验的增强功能。百合会（记录阅读历史、自动签到等）、百合会新站、E-Hentai（关联外站、快捷收藏、标签染色、识别广告页等）、nhentai（彻底屏蔽漫画、无限滚动）、Yurifans（自动签到）、拷贝漫画(copymanga)（显示最后阅读记录、解锁隐藏漫画）、再漫画、漫画柜(manhuagui)、动漫屋(dm5)、mangabz、komiic、無限動漫、绅士漫画(wnacg)、禁漫天堂、NoyAcg、熱辣漫畫、hanime1、E-Hentai 镜像站、hitomi、hdoujin、SchaleNetwork、nude-moon、HentaiZap、IMHentai、HentaiEra、HentaiEnvy、EAHentai、HentaiNexus、AsmHentai、3Hentai、MangaDex、welovemanga、kisslove(klz9)、Pawchive、kemono、nekohouse、Pixiv、微博、明日方舟泰拉记事社、Postimages、ニコニコ漫画、最前線、芸能ヌード、Suwayomi、LANraragi
 // @description:en  Add dual-page reading, translation and other enhancements to comic sites. E-Hentai (Associate nhentai, Quick favorite, Colorize tags, Floating tag list, etc.) | nhentai (Totally block comics, Auto page turning) | E-Hentai 镜像站 | hitomi | hdoujin | SchaleNetwork | nude-moon | HentaiZap | IMHentai | HentaiEra | HentaiEnvy | EAHentai | HentaiNexus | AsmHentai | 3Hentai | Pawchive | kemono | nekohouse | MangaDex | welovemanga | kisslove(klz9)
 // @description:ru  Добавляет расширенные функции для удобства на сайт, такие как двухстраничный режим и перевод.
@@ -27,21 +27,21 @@
 // @connect         127.0.0.1
 // @connect         *
 // @connect         api.2024manga.com
-// @connect         mapi.elfgjfghkk.club
-// @connect         www.manga2026.xyz
-// @connect         mapi.fgjfghkkcenter.club
 // @connect         api.manga2025.com
-// @connect         m.manga2025.com
-// @connect         mapi.hotmangasg.com
-// @connect         mapi.hotmangasd.com
 // @connect         www.manga2025.com
-// @connect         mapi.fgjfghkk.club
+// @connect         m.manga2025.com
+// @connect         mapi.hotmangasd.com
 // @connect         mapi.hotmangasf.com
+// @connect         mapi.fgjfghkkcenter.club
+// @connect         www.manga2026.xyz
+// @connect         mapi.hotmangasg.com
+// @connect         mapi.elfgjfghkk.club
+// @connect         mapi.fgjfghkk.club
 // @connect         api.mangacopy.com
 // @connect         api.copy4000.com
-// @connect         api.copy5000.com
 // @connect         api.copy3000.com
 // @connect         api.2026copy.com
+// @connect         api.copy5000.com
 // @connect         mapi.copy20.com
 // @grant           GM_addElement
 // @grant           GM_getResourceText
@@ -564,6 +564,8 @@ var en_default = {
 		"paused": "chaiNNer paused",
 		"downloading": "Downloading source image",
 		"uploading": "Uploading to chaiNNer",
+		"requesting": "Sending the chapter link to Colab",
+		"colab_help": "Enter the Apps Script /exec URL and mobile token. Colab fetches the original pages from the chapter link.",
 		"receiving": "Receiving upscaled image",
 		"progress_legend": "Progress: purple = upscaled, pale purple = pending, red = failed. Translated images also retain their green marker.",
 		"queued": "Waiting to upscale",
@@ -964,6 +966,8 @@ var ru_default = {
 		"paused": "chaiNNer на паузе",
 		"downloading": "Загрузка исходного изображения",
 		"uploading": "Отправка в chaiNNer",
+		"requesting": "Отправка ссылки на главу в Colab",
+		"colab_help": "Укажите URL Apps Script с /exec и мобильный токен. Colab загружает оригиналы по ссылке на главу.",
 		"receiving": "Получение результата",
 		"progress_legend": "Прогресс: фиолетовый — готово, светло-фиолетовый — в обработке, красный — ошибка. Зелёная полоса обозначает перевод.",
 		"queued": "В очереди",
@@ -1364,6 +1368,8 @@ var zh_default = {
 		"paused": "chaiNNer 已暂停",
 		"downloading": "正在下载超分原图／译图",
 		"uploading": "正在上传至 chaiNNer",
+		"requesting": "正在向 Colab 提交章节链接",
+		"colab_help": "使用 Apps Script 的 /exec 地址和手机令牌。Colab 按章节链接取原图。",
 		"receiving": "正在接收超分结果",
 		"progress_legend": "进度条：紫色已完成，浅紫处理中，红色失败；译图同时显示绿色翻译状态。",
 		"queued": "等待超分",
@@ -6414,6 +6420,7 @@ const isLanBridge = (serverUrl) => {
 		return false;
 	}
 };
+const isColabRelay = (serverUrl) => /^https:\\/\\/script\\.google\\.com\\/macros\\/s\\/[A-Za-z0-9_-]+\\/exec$/u.test(serverUrl.trim());
 var BridgeHttpError = class extends Error {
 	status;
 	constructor(status, message) {
@@ -6422,7 +6429,7 @@ var BridgeHttpError = class extends Error {
 		this.status = status;
 	}
 };
-const delay = (signal) => new Promise((resolve, reject) => {
+const delay = (signal, milliseconds) => new Promise((resolve, reject) => {
 	const aborted = () => {
 		clearTimeout(timer);
 		reject(new DOMException("Aborted", "AbortError"));
@@ -6430,7 +6437,7 @@ const delay = (signal) => new Promise((resolve, reject) => {
 	const timer = setTimeout(() => {
 		signal.removeEventListener("abort", aborted);
 		resolve();
-	}, 300);
+	}, milliseconds);
 	signal.addEventListener("abort", aborted, { once: true });
 	if (signal.aborted) aborted();
 });
@@ -6438,13 +6445,16 @@ var BridgeClient = class {
 	binaryUpload = false;
 	baseUrl;
 	lan;
+	remote;
 	token;
 	constructor(config) {
 		const url = new URL(config.serverUrl);
+		this.remote = isColabRelay(config.serverUrl);
 		this.lan = isLanBridge(config.serverUrl);
-		if (url.protocol !== "http:" || url.username || url.password || !this.lan && !["127.0.0.1", "localhost"].includes(url.hostname)) throw new Error("Use a local HTTP address or a private LAN IPv4 address.");
-		if (!this.lan && config.token.length < 16) throw new Error("Use an access token of at least 16 characters.");
-		this.baseUrl = url.origin;
+		if (!this.remote && (url.protocol !== "http:" || url.username || url.password || !this.lan && !["127.0.0.1", "localhost"].includes(url.hostname))) throw new Error("Use a local HTTP address, a private LAN IPv4 address, or the Google Apps Script /exec URL.");
+		const tokenLength = this.remote ? 32 : 16;
+		if (!this.lan && config.token.length < tokenLength) throw new Error(\`Use an access token of at least \${tokenLength} characters.\`);
+		this.baseUrl = this.remote ? url.href : url.origin;
 		this.token = this.lan ? "" : config.token;
 	}
 	async api(path, details = {}) {
@@ -6468,33 +6478,71 @@ var BridgeClient = class {
 		}
 		return res.response;
 	}
+	async relay(action, fields = {}, options = {}) {
+		const { signal, timeout = 15e3 } = options;
+		const res = await request.request(this.baseUrl, {
+			method: "POST",
+			headers: { "Content-Type": "text/plain;charset=UTF-8" },
+			data: JSON.stringify({
+				action,
+				token: this.token,
+				...fields
+			}),
+			responseType: "json",
+			timeout,
+			signal,
+			anonymous: true,
+			noTip: true,
+			noCheckCode: true,
+			fetch: false
+		}).catch((error) => {
+			if (signal?.aborted) throw error;
+			throw new BridgeHttpError(503, "Cannot reach the Colab relay.");
+		});
+		if (res.status !== 200) throw new BridgeHttpError(res.status, "Cannot reach the Colab relay.");
+		const envelope = res.response;
+		if (!envelope || !Number.isInteger(envelope.status)) throw new Error("Check the Apps Script /exec deployment and access settings.");
+		if (envelope.status !== 200) throw new BridgeHttpError(envelope.status, envelope.data?.error ?? "Colab relay error.");
+		return envelope.data;
+	}
 	async status(signal) {
-		const status = await this.api("/status", { signal });
-		if (status.protocol !== 1 || !status.fingerprint) throw new Error("Unsupported chaiNNer image service.");
+		const status = this.remote ? await this.relay("status", {}, { signal }) : await this.api("/status", { signal });
+		if (status.protocol !== 1 || !status.fingerprint || this.remote && status.chapter_requests !== true) throw new Error("Unsupported chaiNNer image service.");
 		this.binaryUpload = status.binary_upload === true;
 		return status;
 	}
 	async process(imageRequest) {
-		const { source, id, signal, onState } = imageRequest;
-		onState("downloading");
-		const blob = await request.downloadImg(source, {
-			signal,
-			noTip: true
-		});
+		const { source, id, signal, onState, chapterPage } = imageRequest;
+		if (this.remote && !chapterPage) throw new Error("Open a public chapter page to use Colab upscaling.");
+		let blob;
+		if (!this.remote) {
+			onState("downloading");
+			blob = await request.downloadImg(source, {
+				signal,
+				noTip: true
+			});
+		}
 		signal.throwIfAborted();
-		const form = this.binaryUpload ? void 0 : new FormData();
-		form?.append("image", blob, "page");
-		form?.append("request_id", id);
+		const form = blob && !this.binaryUpload ? new FormData() : void 0;
+		if (form && blob) {
+			form.append("image", blob, "page");
+			form.append("request_id", id);
+		}
+		const pollInterval = this.remote ? 1200 : 300;
 		const deadline = Date.now() + 6e5;
 		let job;
 		while (true) {
 			signal.throwIfAborted();
 			try {
-				onState("uploading");
+				onState(this.remote ? "requesting" : "uploading");
 				const { priority } = imageRequest;
 				form?.set("priority", String(priority));
 				const route = form ? "/jobs" : \`/jobs?request_id=\${encodeURIComponent(id)}&priority=\${priority}\`;
-				job = await this.api(route, {
+				job = this.remote ? await this.relay("submit", {
+					id,
+					priority,
+					...chapterPage
+				}, { signal }) : await this.api(route, {
 					method: "POST",
 					data: form ?? blob,
 					headers: form ? {} : { "Content-Type": "application/octet-stream" },
@@ -6506,7 +6554,7 @@ var BridgeClient = class {
 			} catch (error) {
 				if (!(error instanceof BridgeHttpError) || ![429, 503].includes(error.status) || Date.now() >= deadline) throw error;
 				onState("queued");
-				await delay(signal);
+				await delay(signal, pollInterval);
 			}
 		}
 		while (job.state !== "ready") {
@@ -6514,10 +6562,21 @@ var BridgeClient = class {
 			onState(job.state);
 			if (job.state === "failed" || job.state === "cancelled") throw new Error(job.error || job.state);
 			if (Date.now() > deadline) throw new Error("chaiNNer job timed out.");
-			await delay(signal);
-			job = await this.api(\`/jobs/\${id}\`, { signal });
+			await delay(signal, pollInterval);
+			job = this.remote ? await this.relay("job", { id }, { signal }) : await this.api(\`/jobs/\${id}\`, { signal });
 		}
 		onState("receiving");
+		if (this.remote) {
+			const { image, mime } = await this.relay("result", { id }, {
+				signal,
+				timeout: 6e4
+			});
+			if (mime !== "image/webp" || !image) throw new Error("Invalid Colab image result.");
+			const decoded = atob(image);
+			const bytes = new Uint8Array(decoded.length);
+			for (let i = 0; i < decoded.length; i++) bytes[i] = decoded.codePointAt(i) ?? 0;
+			return new Blob([bytes], { type: mime });
+		}
 		return await this.api(\`/jobs/\${id}/result\`, {
 			responseType: "blob",
 			timeout: 6e4,
@@ -6525,16 +6584,20 @@ var BridgeClient = class {
 		});
 	}
 	cancel(id) {
-		return this.api(\`/jobs/\${id}\`, { method: "DELETE" });
+		return this.remote ? this.relay("cancel", { id }) : this.api(\`/jobs/\${id}\`, { method: "DELETE" });
 	}
 	reprioritize(id, priority) {
+		if (this.remote) return this.relay("priority", {
+			id,
+			priority
+		});
 		return this.api(\`/jobs/\${id}/priority\`, {
 			method: "POST",
 			data: JSON.stringify({ priority })
 		});
 	}
 	clearCache() {
-		return this.api("/cache", { method: "DELETE" });
+		return this.remote ? this.relay("clear") : this.api("/cache", { method: "DELETE" });
 	}
 };
 //#endregion
@@ -6635,6 +6698,7 @@ var ReadingQueue = class {
 			this.onState(target, "queued");
 			this.processor.process({
 				source: target.downloadSource ?? target.source,
+				chapterPage: target.chapterPage,
 				id,
 				get priority() {
 					return task.priority;
@@ -6688,6 +6752,7 @@ let completionVersion = "";
 let configuration = "";
 let generation = 0;
 let heartbeat;
+let reconnect;
 let targets = [];
 let retainUrls = /* @__PURE__ */ new Set();
 const [retryVersion, setRetryVersion] = solid_js.createSignal(0);
@@ -6732,7 +6797,9 @@ const makeQueue = (processor) => new ReadingQueue({
 const stop = () => {
 	generation += 1;
 	if (heartbeat) clearInterval(heartbeat);
+	if (reconnect) clearTimeout(reconnect);
 	heartbeat = void 0;
+	reconnect = void 0;
 	queue?.dispose();
 	setState((state) => {
 		for (const img of Object.values(state.imgMap)) {
@@ -6759,6 +6826,12 @@ window.addEventListener("pagehide", () => {
 window.addEventListener("pageshow", (event) => {
 	if (event.persisted) retryChainner();
 });
+const retryRemoteConnection = (key, error) => {
+	if (!isColabRelay(store.option.chainner.serverUrl) || !(error instanceof BridgeHttpError) || ![429, 503].includes(error.status)) return;
+	reconnect = setTimeout(() => {
+		if (configuration === key && isChainnerUpscale()) start(key);
+	}, 1e4);
+};
 const start = async (key) => {
 	stop();
 	const current = generation;
@@ -6791,12 +6864,16 @@ const start = async (key) => {
 				if (current !== generation) return;
 				stop();
 				setChainnerConnection(\`\${helper.t("chainner.failed")}: \${error.message}\`);
+				retryRemoteConnection(key, error);
 			}).finally(() => {
 				checking = false;
 			});
-		}, 5e3);
+		}, processor.remote ? 2e4 : 5e3);
 	} catch (error) {
-		if (current === generation) setChainnerConnection(\`\${helper.t("chainner.failed")}: \${error.message}\`);
+		if (current === generation) {
+			setChainnerConnection(\`\${helper.t("chainner.failed")}: \${error.message}\`);
+			retryRemoteConnection(key, error);
+		}
 	}
 };
 const retryChainner = () => setRetryVersion((value) => value + 1);
@@ -6825,10 +6902,14 @@ const clearChainnerCache = async () => {
 helper.createEffectOn(() => {
 	const enabled = isChainnerUpscale();
 	const config = store.option.chainner;
+	const remote = isColabRelay(config.serverUrl);
+	const chapter = remote ? window.location.href : "";
+	const pageCount = store.imgList.length;
 	const key = JSON.stringify([
 		enabled,
 		config.serverUrl,
 		config.token,
+		chapter,
 		retryVersion()
 	]);
 	const visible = store.option.scrollMode.enabled ? [...new Set(store.pageList.slice(store.showRange[0], store.showRange[1] + 1).flat())].filter((index) => index >= 0) : activePage();
@@ -6837,6 +6918,7 @@ helper.createEffectOn(() => {
 	return {
 		enabled,
 		key,
+		remote,
 		images: indexes.map((index) => {
 			const url = store.imgList[index];
 			const img = store.imgMap[url];
@@ -6846,17 +6928,23 @@ helper.createEffectOn(() => {
 				blobUrl: img.blobUrl,
 				loaded: img.loadType === "loaded",
 				waitingTranslation: img.translationType === "wait",
+				chapterPage: remote ? {
+					chapter,
+					page: index + 1,
+					pageCount
+				} : void 0,
 				priority: current.has(index) ? 0 : index + 1
 			};
 		})
 	};
-}, ({ enabled, key, images }) => {
+}, ({ enabled, key, remote, images }) => {
 	retainUrls = new Set(images.map((img) => img.url));
-	targets = enabled ? images.filter((img) => img.loaded && !img.waitingTranslation).map((img) => ({
+	targets = enabled ? images.filter((img) => remote ? img.source === "original" : img.loaded && !img.waitingTranslation).map((img) => ({
 		key: \`\${img.url}\\0\${img.source}\`,
 		url: img.url,
 		source: img.source === "original" ? img.url : img.source,
 		downloadSource: img.source === "original" ? img.blobUrl : void 0,
+		chapterPage: img.chapterPage,
 		priority: img.priority
 	})) : [];
 	if (!enabled || images.length === 0) {
@@ -8777,7 +8865,7 @@ const SettingChainner = () => [
 		}
 	}),
 	solid_js_web.createComponent(SettingsItem, { get name() {
-		return chainnerConnection() || helper.t("chainner.help");
+		return chainnerConnection() || helper.t(isColabRelay(store.option.chainner.serverUrl) ? "chainner.colab_help" : "chainner.help");
 	} }),
 	solid_js_web.createComponent(SettingsItem, { get name() {
 		return helper.t("chainner.progress_legend");
@@ -11230,9 +11318,9 @@ const mobileApi = new class {
 	eachGet = (url, details) => request.eachApi(url, [
 		"https://api.mangacopy.com",
 		"https://api.copy4000.com",
-		"https://api.copy5000.com",
 		"https://api.copy3000.com",
 		"https://api.2026copy.com",
+		"https://api.copy5000.com",
 		"https://mapi.copy20.com"
 	], {
 		responseType: "json",
@@ -11263,16 +11351,16 @@ const pcApi = new class {
 	}, ...args);
 	eachGet = (url, details) => request.eachApi(url, [
 		"https://api.2024manga.com",
-		"https://mapi.elfgjfghkk.club",
-		"https://www.manga2026.xyz",
-		"https://mapi.fgjfghkkcenter.club",
 		"https://api.manga2025.com",
-		"https://m.manga2025.com",
-		"https://mapi.hotmangasg.com",
-		"https://mapi.hotmangasd.com",
 		"https://www.manga2025.com",
-		"https://mapi.fgjfghkk.club",
-		"https://mapi.hotmangasf.com"
+		"https://m.manga2025.com",
+		"https://mapi.hotmangasd.com",
+		"https://mapi.hotmangasf.com",
+		"https://mapi.fgjfghkkcenter.club",
+		"https://www.manga2026.xyz",
+		"https://mapi.hotmangasg.com",
+		"https://mapi.elfgjfghkk.club",
+		"https://mapi.fgjfghkk.club"
 	], {
 		responseType: "json",
 		headers: this.headers,

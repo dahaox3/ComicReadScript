@@ -69,6 +69,61 @@ describe('chaiNNer client', () => {
     }
   });
 
+  it('sends only chapter metadata to a Colab relay and receives the processed page', async () => {
+    const serverUrl = 'https://script.google.com/macros/s/fake-deployment/exec';
+    const token = 'test-mobile-token-0123456789-abcdef';
+    const client = new BridgeClient({ serverUrl, token });
+    const chapterPage = {
+      chapter: 'https://manga.example/series/chapter',
+      page: 2,
+      pageCount: 20,
+    };
+    transport.request
+      .mockResolvedValueOnce(
+        response(200, {
+          status: 200,
+          data: { protocol: 1, chapter_requests: true, fingerprint: 'work' },
+        }),
+      )
+      .mockResolvedValueOnce(
+        response(200, { status: 200, data: { state: 'queued' } }),
+      )
+      .mockResolvedValueOnce(
+        response(200, { status: 200, data: { state: 'ready' } }),
+      )
+      .mockResolvedValueOnce(
+        response(200, {
+          status: 200,
+          data: { image: 'cGFnZQ==', mime: 'image/webp' },
+        }),
+      );
+    await client.status();
+    const pending = client.process({
+      source: 'blob:must-not-upload',
+      chapterPage,
+      id: 'page-2',
+      priority: 0,
+      signal: new AbortController().signal,
+      onState: vi.fn<(state: string) => void>(),
+    });
+    await vi.advanceTimersByTimeAsync(1250);
+    const result = await pending;
+    expect(result.type).toBe('image/webp');
+    await expect(result.text()).resolves.toBe('page');
+    expect(transport.downloadImg).not.toHaveBeenCalled();
+    const requests = transport.request.mock.calls.map(([url, options]) => {
+      expect(url).toBe(serverUrl);
+      expect(options.headers).not.toHaveProperty('Authorization');
+      return JSON.parse(options.data as string) as object;
+    });
+    expect(requests).toStrictEqual([
+      { action: 'status', token },
+      { action: 'submit', token, id: 'page-2', priority: 0, ...chapterPage },
+      { action: 'job', token, id: 'page-2' },
+      { action: 'result', token, id: 'page-2' },
+    ]);
+  });
+
   it('retries queue backpressure without re-downloading or changing request identity', async () => {
     const client = new BridgeClient(config);
     const blob = new Blob(['result'], { type: 'image/png' });

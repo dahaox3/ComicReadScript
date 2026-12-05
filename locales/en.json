@@ -386,6 +386,8 @@
     "paused": "chaiNNer paused",
     "downloading": "Downloading source image",
     "uploading": "Uploading to chaiNNer",
+    "requesting": "Sending the chapter link to Colab",
+    "colab_help": "Enter the Apps Script /exec URL and mobile token. Colab fetches the original pages from the chapter link.",
     "receiving": "Receiving upscaled image",
     "progress_legend": "Progress: purple = upscaled, pale purple = pending, red = failed. Translated images also retain their green marker.",
     "queued": "Waiting to upscale",

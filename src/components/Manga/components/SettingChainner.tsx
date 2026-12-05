@@ -10,7 +10,7 @@ import {
   retryChainner,
   testChainner,
 } from '../actions/chainner';
-import { isLanBridge } from '../actions/chainner/client';
+import { isColabRelay, isLanBridge } from '../actions/chainner/client';
 import { setOption } from '../actions/helper';
 import { store } from '../store';
 import { SettingsItem } from './SettingsItem';
@@ -75,7 +75,16 @@ export const SettingChainner = () => (
         <MdDeleteSweep />
       </SettingsItemButton>
     </Show>
-    <SettingsItem name={chainnerConnection() || t('chainner.help')} />
+    <SettingsItem
+      name={
+        chainnerConnection() ||
+        t(
+          isColabRelay(store.option.chainner.serverUrl)
+            ? 'chainner.colab_help'
+            : 'chainner.help',
+        )
+      }
+    />
     <SettingsItem name={t('chainner.progress_legend')} />
   </>
 );

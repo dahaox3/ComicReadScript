@@ -5,6 +5,7 @@ import { type ImageRequest } from './queue';
 export type BridgeStatus = {
   protocol: number;
   binary_upload?: boolean;
+  chapter_requests?: boolean;
   fingerprint: string;
   paused: boolean;
   queued: number;
@@ -36,6 +37,11 @@ export const isLanBridge = (serverUrl: string) => {
   }
 };
 
+export const isColabRelay = (serverUrl: string) =>
+  /^https:\/\/script\.google\.com\/macros\/s\/[A-Za-z0-9_-]+\/exec$/u.test(
+    serverUrl.trim(),
+  );
+
 export class BridgeHttpError extends Error {
   readonly status: number;
 
@@ -46,7 +52,7 @@ export class BridgeHttpError extends Error {
   }
 }
 
-const delay = (signal: AbortSignal) =>
+const delay = (signal: AbortSignal, milliseconds: number) =>
   new Promise<void>((resolve, reject) => {
     const aborted = () => {
       clearTimeout(timer);
@@ -55,7 +61,7 @@ const delay = (signal: AbortSignal) =>
     const timer = setTimeout(() => {
       signal.removeEventListener('abort', aborted);
       resolve();
-    }, 300);
+    }, milliseconds);
     signal.addEventListener('abort', aborted, { once: true });
     if (signal.aborted) aborted();
   });
@@ -64,23 +70,29 @@ export class BridgeClient {
   private binaryUpload = false;
   readonly baseUrl: string;
   readonly lan: boolean;
+  readonly remote: boolean;
   private readonly token: string;
 
   constructor(config: BridgeConfig) {
     const url = new URL(config.serverUrl);
+    this.remote = isColabRelay(config.serverUrl);
     this.lan = isLanBridge(config.serverUrl);
     if (
-      url.protocol !== 'http:' ||
-      url.username ||
-      url.password ||
-      (!this.lan && !['127.0.0.1', 'localhost'].includes(url.hostname))
+      !this.remote &&
+      (url.protocol !== 'http:' ||
+        url.username ||
+        url.password ||
+        (!this.lan && !['127.0.0.1', 'localhost'].includes(url.hostname)))
     )
       throw new Error(
-        'Use a local HTTP address or a private LAN IPv4 address.',
+        'Use a local HTTP address, a private LAN IPv4 address, or the Google Apps Script /exec URL.',
       );
-    if (!this.lan && config.token.length < 16)
-      throw new Error('Use an access token of at least 16 characters.');
-    this.baseUrl = url.origin;
+    const tokenLength = this.remote ? 32 : 16;
+    if (!this.lan && config.token.length < tokenLength)
+      throw new Error(
+        `Use an access token of at least ${tokenLength} characters.`,
+      );
+    this.baseUrl = this.remote ? url.href : url.origin;
     this.token = this.lan ? '' : config.token;
   }
 
@@ -109,40 +121,101 @@ export class BridgeClient {
     return res.response;
   }
 
+  private async relay<T>(
+    action: string,
+    fields: Record<string, unknown> = {},
+    options: { signal?: AbortSignal; timeout?: number } = {},
+  ): Promise<T> {
+    const { signal, timeout = 15_000 } = options;
+    const res = await request<{ status: number; data: T & { error?: string } }>(
+      this.baseUrl,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain;charset=UTF-8' },
+        data: JSON.stringify({ action, token: this.token, ...fields }),
+        responseType: 'json',
+        timeout,
+        signal,
+        anonymous: true,
+        noTip: true,
+        noCheckCode: true,
+        fetch: false,
+      },
+    ).catch((error: unknown) => {
+      if (signal?.aborted) throw error;
+      throw new BridgeHttpError(503, 'Cannot reach the Colab relay.');
+    });
+    if (res.status !== 200)
+      throw new BridgeHttpError(res.status, 'Cannot reach the Colab relay.');
+    const envelope = res.response;
+    if (!envelope || !Number.isInteger(envelope.status))
+      throw new Error(
+        'Check the Apps Script /exec deployment and access settings.',
+      );
+    if (envelope.status !== 200)
+      throw new BridgeHttpError(
+        envelope.status,
+        envelope.data?.error ?? 'Colab relay error.',
+      );
+    return envelope.data;
+  }
+
   async status(signal?: AbortSignal) {
-    const status = await this.api<BridgeStatus>('/status', { signal });
-    if (status.protocol !== 1 || !status.fingerprint)
+    const status = this.remote
+      ? await this.relay<BridgeStatus>('status', {}, { signal })
+      : await this.api<BridgeStatus>('/status', { signal });
+    if (
+      status.protocol !== 1 ||
+      !status.fingerprint ||
+      (this.remote && status.chapter_requests !== true)
+    )
       throw new Error('Unsupported chaiNNer image service.');
     this.binaryUpload = status.binary_upload === true;
     return status;
   }
 
   async process(imageRequest: ImageRequest): Promise<Blob> {
-    const { source, id, signal, onState } = imageRequest;
-    onState('downloading');
-    const blob = await downloadImg(source, { signal, noTip: true });
+    const { source, id, signal, onState, chapterPage } = imageRequest;
+    if (this.remote && !chapterPage)
+      throw new Error('Open a public chapter page to use Colab upscaling.');
+    let blob: Blob | undefined;
+    if (!this.remote) {
+      onState('downloading');
+      blob = await downloadImg(source, { signal, noTip: true });
+    }
     signal.throwIfAborted();
-    const form = this.binaryUpload ? undefined : new FormData();
-    form?.append('image', blob, 'page');
-    form?.append('request_id', id);
+    const form = blob && !this.binaryUpload ? new FormData() : undefined;
+    if (form && blob) {
+      form.append('image', blob, 'page');
+      form.append('request_id', id);
+    }
+    const pollInterval = this.remote ? 1200 : 300;
     const deadline = Date.now() + 10 * 60_000;
     let job: BridgeJob;
     while (true) {
       signal.throwIfAborted();
       try {
-        onState('uploading');
+        onState(this.remote ? 'requesting' : 'uploading');
         const { priority } = imageRequest;
         form?.set('priority', String(priority));
         const route = form
           ? '/jobs'
           : `/jobs?request_id=${encodeURIComponent(id)}&priority=${priority}`;
-        job = await this.api<BridgeJob>(route, {
-          method: 'POST',
-          data: form ?? blob,
-          headers: form ? {} : { 'Content-Type': 'application/octet-stream' },
-          timeout: 60_000,
-          signal,
-        });
+        job = this.remote
+          ? await this.relay<BridgeJob>(
+              'submit',
+              { id, priority, ...chapterPage },
+              { signal },
+            )
+          : await this.api<BridgeJob>(route, {
+              method: 'POST',
+              data: form ?? blob,
+              headers: form
+                ? {}
+                : { 'Content-Type': 'application/octet-stream' },
+              timeout: 60_000,
+              signal,
+            });
         if (job.state === 'queued') imageRequest.onSubmitted?.(priority);
         break;
       } catch (error) {
@@ -153,7 +226,7 @@ export class BridgeClient {
         )
           throw error;
         onState('queued');
-        await delay(signal);
+        await delay(signal, pollInterval);
       }
     }
     while (job.state !== 'ready') {
@@ -162,10 +235,26 @@ export class BridgeClient {
       if (job.state === 'failed' || job.state === 'cancelled')
         throw new Error(job.error || job.state);
       if (Date.now() > deadline) throw new Error('chaiNNer job timed out.');
-      await delay(signal);
-      job = await this.api<BridgeJob>(`/jobs/${id}`, { signal });
+      await delay(signal, pollInterval);
+      job = this.remote
+        ? await this.relay<BridgeJob>('job', { id }, { signal })
+        : await this.api<BridgeJob>(`/jobs/${id}`, { signal });
     }
     onState('receiving');
+    if (this.remote) {
+      const { image, mime } = await this.relay<{ image: string; mime: string }>(
+        'result',
+        { id },
+        { signal, timeout: 60_000 },
+      );
+      if (mime !== 'image/webp' || !image)
+        throw new Error('Invalid Colab image result.');
+      const decoded = atob(image);
+      const bytes = new Uint8Array(decoded.length);
+      for (let i = 0; i < decoded.length; i++)
+        bytes[i] = decoded.codePointAt(i) ?? 0;
+      return new Blob([bytes], { type: mime });
+    }
     return await this.api<Blob>(`/jobs/${id}/result`, {
       responseType: 'blob',
       timeout: 60_000,
@@ -174,10 +263,13 @@ export class BridgeClient {
   }
 
   cancel(id: string) {
-    return this.api<BridgeJob>(`/jobs/${id}`, { method: 'DELETE' });
+    return this.remote
+      ? this.relay<BridgeJob>('cancel', { id })
+      : this.api<BridgeJob>(`/jobs/${id}`, { method: 'DELETE' });
   }
 
   reprioritize(id: string, priority: number) {
+    if (this.remote) return this.relay<BridgeJob>('priority', { id, priority });
     return this.api<BridgeJob>(`/jobs/${id}/priority`, {
       method: 'POST',
       data: JSON.stringify({ priority }),
@@ -185,6 +277,8 @@ export class BridgeClient {
   }
 
   clearCache() {
-    return this.api('/cache', { method: 'DELETE' });
+    return this.remote
+      ? this.relay('clear')
+      : this.api('/cache', { method: 'DELETE' });
   }
 }
