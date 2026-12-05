@@ -27,6 +27,7 @@ export type ImageRequest = {
 };
 type QueueOptions = {
   processor: ImageProcessor;
+  prioritizeVisible?: boolean;
   onResult: (target: ReadingTarget, url?: string) => void;
   onState: (target: ReadingTarget, state: string) => void;
   onError: (target: ReadingTarget, error: unknown) => void;
@@ -76,6 +77,7 @@ export class ReadingQueue {
   private readonly attempted = new Set<string>();
 
   private readonly processor: ImageProcessor;
+  private readonly prioritizeVisible: boolean;
   private readonly onResult: QueueOptions['onResult'];
   private readonly onState: QueueOptions['onState'];
   private readonly onError: QueueOptions['onError'];
@@ -83,6 +85,7 @@ export class ReadingQueue {
 
   constructor(options: QueueOptions) {
     this.processor = options.processor;
+    this.prioritizeVisible = options.prioritizeVisible ?? false;
     this.onResult = options.onResult;
     this.onState = options.onState;
     this.onError = options.onError;
@@ -143,64 +146,90 @@ export class ReadingQueue {
         this.attempted.delete(key);
     for (const target of targets) {
       const result = this.results.get(target.key);
-      if (result) {
-        this.onResult(target, result.url);
-        continue;
-      }
-      if (this.attempted.has(target.key)) continue;
-      this.attempted.add(target.key);
-      const id = crypto.randomUUID();
-      const controller = new AbortController();
-      const task: Task = {
-        id,
-        controller,
-        priority: target.priority,
-        updating: false,
-        target,
-      };
-      this.tasks.set(target.key, task);
-      this.onState(target, 'queued');
-      void this.processor
-        .process({
-          source: target.downloadSource ?? target.source,
-          chapterPage: target.chapterPage,
-          id,
-          get priority() {
-            return task.priority;
-          },
-          onSubmitted: (priority) => {
-            task.submittedPriority = priority;
-            void this.syncPriority(task);
-          },
-          signal: controller.signal,
-          onState: (state) => {
-            if (this.tasks.get(target.key) === task)
-              this.onState(target, state);
-          },
-        })
-        .then((blob) => {
-          if (
-            controller.signal.aborted ||
-            this.tasks.get(target.key) !== task ||
-            !this.desired.has(target.key)
-          )
-            return;
-          const url = this.objectUrls.create(blob);
-          this.results.set(target.key, { url, target });
-          this.onResult(target, url);
-          return this.onState(target, 'ready');
-        })
-        .catch((error: unknown) => {
-          if (!controller.signal.aborted && this.tasks.get(target.key) === task)
-            this.onError(target, error);
-        })
-        .finally(() => {
-          if (this.tasks.get(target.key) === task)
-            this.tasks.delete(target.key);
-          // Also remove server-side subscriptions after successful downloads.
-          void this.processor.cancel(id).catch(() => {});
-        });
+      if (result) this.onResult(target, result.url);
     }
+    this.startDesired();
+  }
+
+  private startDesired() {
+    if (!this.prioritizeVisible) {
+      for (const target of this.desired.values()) this.start(target);
+      return;
+    }
+    // Visible images claim the service before later pages compete for bandwidth.
+    for (const target of this.desired.values())
+      if (target.priority === 0) this.start(target);
+    const running = [...this.tasks.values()];
+    if (
+      running.some((t) => t.priority === 0 && t.submittedPriority === undefined)
+    )
+      return;
+    // The preference controls how far to look ahead, not simultaneous uploads.
+    let available = 2 - running.filter((t) => t.priority > 0).length;
+    for (const target of this.desired.values()) {
+      if (available <= 0) break;
+      if (target.priority > 0 && this.start(target)) available -= 1;
+    }
+  }
+
+  private start(target: ReadingTarget) {
+    if (this.results.has(target.key) || this.attempted.has(target.key))
+      return false;
+    this.attempted.add(target.key);
+    const id = crypto.randomUUID();
+    const controller = new AbortController();
+    const task: Task = {
+      id,
+      controller,
+      priority: target.priority,
+      updating: false,
+      target,
+    };
+    this.tasks.set(target.key, task);
+    this.onState(target, 'queued');
+    void this.processor
+      .process({
+        source: target.downloadSource ?? target.source,
+        chapterPage: target.chapterPage,
+        id,
+        get priority() {
+          return task.priority;
+        },
+        onSubmitted: (priority) => {
+          if (this.tasks.get(target.key) !== task) return;
+          task.submittedPriority = priority;
+          void this.syncPriority(task);
+          if (this.prioritizeVisible) this.startDesired();
+        },
+        signal: controller.signal,
+        onState: (state) => {
+          if (this.tasks.get(target.key) === task) this.onState(target, state);
+        },
+      })
+      .then((blob) => {
+        if (
+          controller.signal.aborted ||
+          this.tasks.get(target.key) !== task ||
+          !this.desired.has(target.key)
+        )
+          return;
+        const url = this.objectUrls.create(blob);
+        this.results.set(target.key, { url, target });
+        this.onResult(target, url);
+        return this.onState(target, 'ready');
+      })
+      .catch((error: unknown) => {
+        if (!controller.signal.aborted && this.tasks.get(target.key) === task)
+          this.onError(target, error);
+      })
+      .finally(() => {
+        // Also remove server-side subscriptions after successful downloads.
+        void this.processor.cancel(id).catch(() => {});
+        if (this.tasks.get(target.key) !== task) return;
+        this.tasks.delete(target.key);
+        if (this.prioritizeVisible) this.startDesired();
+      });
+    return true;
   }
 
   dispose() {

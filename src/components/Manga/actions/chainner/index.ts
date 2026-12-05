@@ -69,6 +69,7 @@ const updateImage = (target: ReadingTarget, url?: string) => {
 const makeQueue = (processor: BridgeClient) =>
   new ReadingQueue({
     processor,
+    prioritizeVisible: processor.lan,
     onResult: updateImage,
     onState: (target, state) => {
       if (store.imgMap[target.url])
@@ -250,12 +251,12 @@ createEffectOn(
           ),
         ].filter((index) => index >= 0)
       : activePage();
-    const indexes = readingWindow(
-      visible,
-      store.imgList.length,
-      config.preload,
+    const current = new Set(
+      visible.filter((index) => index >= 0 && index < pageCount),
     );
-    const current = new Set(visible);
+    if (current.size === 0 && pageCount > 0) current.add(0);
+    const indexes = readingWindow([...current], pageCount, config.preload);
+    const lastVisible = Math.max(-1, ...current);
     return {
       enabled,
       key,
@@ -272,7 +273,7 @@ createEffectOn(
           chapterPage: remote
             ? { chapter, page: index + 1, pageCount }
             : undefined,
-          priority: current.has(index) ? 0 : index + 1,
+          priority: current.has(index) ? 0 : index - lastVisible,
         };
       }),
     };

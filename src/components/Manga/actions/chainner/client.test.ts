@@ -69,6 +69,47 @@ describe('chaiNNer client', () => {
     }
   });
 
+  it('waits for LAN state changes without a timer before fetching the PNG', async () => {
+    const serverUrl = 'http://192.168.1.12:5004';
+    const client = new BridgeClient({ serverUrl, token: '' });
+    const blob = new Blob(['result'], { type: 'image/png' });
+    transport.request
+      .mockResolvedValueOnce(
+        response(200, {
+          protocol: 1,
+          fingerprint: 'work',
+          binary_upload: true,
+          wait_for_state: true,
+        }),
+      )
+      .mockResolvedValueOnce(response(200, { state: 'queued' }))
+      .mockResolvedValueOnce(response(200, { state: 'processing' }))
+      .mockResolvedValueOnce(response(200, { state: 'ready' }))
+      .mockResolvedValueOnce(response(200, blob));
+    await client.status();
+    const onSubmitted = vi.fn<(priority: number) => void>();
+    await expect(
+      client.process({
+        source: 'blob:page',
+        id: 'page',
+        priority: 0,
+        signal: new AbortController().signal,
+        onSubmitted,
+        onState: vi.fn<(state: string) => void>(),
+      }),
+    ).resolves.toBe(blob);
+    expect(onSubmitted).toHaveBeenCalledWith(0);
+    expect(
+      transport.request.mock.calls.map(([url]) => url.replace(serverUrl, '')),
+    ).toStrictEqual([
+      '/v1/status',
+      '/v1/jobs?request_id=page&priority=0',
+      '/v1/jobs/page?wait_while=queued',
+      '/v1/jobs/page?wait_while=processing',
+      '/v1/jobs/page/result',
+    ]);
+  });
+
   it('sends only chapter metadata to a Colab relay and receives the processed page', async () => {
     const serverUrl = 'https://script.google.com/macros/s/fake-deployment/exec';
     const token = 'test-mobile-token-0123456789-abcdef';

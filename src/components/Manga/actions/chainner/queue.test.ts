@@ -19,7 +19,7 @@ const target = (
   priority,
 });
 
-const setup = () => {
+const setup = (prioritizeVisible = false) => {
   const pending: {
     request: ImageRequest;
     resolve: (blob: Blob) => void;
@@ -47,6 +47,7 @@ const setup = () => {
   };
   const queue = new ReadingQueue({
     processor: { process, cancel, reprioritize },
+    prioritizeVisible,
     onResult,
     onState,
     onError,
@@ -71,6 +72,47 @@ describe('chaiNNer reading window', () => {
     expect(readingWindow([-1, 19], 20, 2)).toStrictEqual([19]);
     expect(readingWindow([], 0, 2)).toStrictEqual([]);
     expect(readingWindow([], 3, 2)).toStrictEqual([0, 1, 2]);
+  });
+
+  it('submits visible LAN pages before starting up to two preloads', async () => {
+    const state = setup(true);
+    const pages = [
+      target('visible-left'),
+      target('visible-right'),
+      target('next', 'original', 1),
+      target('later', 'original', 2),
+      target('last', 'original', 3),
+    ];
+    state.queue.reconcile(pages, new Set(pages.map((page) => page.url)));
+    const started = () => state.pending.map(({ request }) => request.source);
+    expect(started()).toStrictEqual(['visible-left', 'visible-right']);
+    state.pending[0].request.onSubmitted?.(0);
+    expect(started()).toStrictEqual(['visible-left', 'visible-right']);
+    state.pending[1].request.onSubmitted?.(0);
+    expect(started()).toStrictEqual([
+      'visible-left',
+      'visible-right',
+      'next',
+      'later',
+    ]);
+    state.pending[2].resolve(new Blob());
+    await vi.waitFor(() =>
+      expect(started()).toStrictEqual(pages.map((page) => page.url)),
+    );
+    state.queue.dispose();
+  });
+
+  it('unblocks LAN preloads if the visible page upload fails', async () => {
+    const state = setup(true);
+    state.queue.reconcile(
+      [target('visible'), target('next', 'original', 1)],
+      new Set(['visible', 'next']),
+    );
+    expect(state.process).toHaveBeenCalledOnce();
+    state.pending[0].reject(new Error('Cannot load visible image'));
+    await vi.waitFor(() => expect(state.process).toHaveBeenCalledTimes(2));
+    expect(state.pending[1].request.source).toBe('next');
+    state.queue.dispose();
   });
 
   it('does not duplicate work and promotes a prefetched page', () => {

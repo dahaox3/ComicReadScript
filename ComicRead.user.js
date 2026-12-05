@@ -3,7 +3,7 @@
 // @name:en         ComicRead chaiNNer
 // @name:ru         ComicRead chaiNNer
 // @namespace       dahaox3/ComicReadScript/chainner
-// @version         12.15.0-chainner.6
+// @version         12.15.0-chainner.7
 // @description     为漫画站增加双页阅读、翻译等优化体验的增强功能。百合会（记录阅读历史、自动签到等）、百合会新站、E-Hentai（关联外站、快捷收藏、标签染色、识别广告页等）、nhentai（彻底屏蔽漫画、无限滚动）、Yurifans（自动签到）、拷贝漫画(copymanga)（显示最后阅读记录、解锁隐藏漫画）、再漫画、漫画柜(manhuagui)、动漫屋(dm5)、mangabz、komiic、無限動漫、绅士漫画(wnacg)、禁漫天堂、NoyAcg、熱辣漫畫、hanime1、E-Hentai 镜像站、hitomi、hdoujin、SchaleNetwork、nude-moon、HentaiZap、IMHentai、HentaiEra、HentaiEnvy、EAHentai、HentaiNexus、AsmHentai、3Hentai、MangaDex、welovemanga、kisslove(klz9)、Pawchive、kemono、nekohouse、Pixiv、微博、明日方舟泰拉记事社、Postimages、ニコニコ漫画、最前線、芸能ヌード、Suwayomi、LANraragi
 // @description:en  Add dual-page reading, translation and other enhancements to comic sites. E-Hentai (Associate nhentai, Quick favorite, Colorize tags, Floating tag list, etc.) | nhentai (Totally block comics, Auto page turning) | E-Hentai 镜像站 | hitomi | hdoujin | SchaleNetwork | nude-moon | HentaiZap | IMHentai | HentaiEra | HentaiEnvy | EAHentai | HentaiNexus | AsmHentai | 3Hentai | Pawchive | kemono | nekohouse | MangaDex | welovemanga | kisslove(klz9)
 // @description:ru  Добавляет расширенные функции для удобства на сайт, такие как двухстраничный режим и перевод.
@@ -27,21 +27,21 @@
 // @connect         127.0.0.1
 // @connect         *
 // @connect         api.2024manga.com
-// @connect         api.manga2025.com
-// @connect         m.manga2025.com
-// @connect         mapi.hotmangasd.com
-// @connect         mapi.fgjfghkkcenter.club
-// @connect         mapi.hotmangasg.com
-// @connect         mapi.fgjfghkk.club
 // @connect         mapi.elfgjfghkk.club
+// @connect         mapi.hotmangasg.com
+// @connect         api.manga2025.com
+// @connect         mapi.hotmangasd.com
 // @connect         www.manga2026.xyz
+// @connect         mapi.fgjfghkk.club
 // @connect         mapi.hotmangasf.com
+// @connect         m.manga2025.com
 // @connect         www.manga2025.com
+// @connect         mapi.fgjfghkkcenter.club
 // @connect         api.mangacopy.com
-// @connect         api.copy4000.com
-// @connect         api.2026copy.com
 // @connect         api.copy3000.com
+// @connect         api.copy4000.com
 // @connect         api.copy5000.com
+// @connect         api.2026copy.com
 // @connect         mapi.copy20.com
 // @grant           GM_addElement
 // @grant           GM_getResourceText
@@ -6444,6 +6444,7 @@ const delay = (signal, milliseconds) => new Promise((resolve, reject) => {
 var BridgeClient = class {
 	binaryUpload = false;
 	inlineResult = false;
+	waitForState = false;
 	baseUrl;
 	lan;
 	remote;
@@ -6511,6 +6512,7 @@ var BridgeClient = class {
 		if (status.protocol !== 1 || !status.fingerprint || this.remote && status.chapter_requests !== true) throw new Error("Unsupported chaiNNer image service.");
 		this.binaryUpload = status.binary_upload === true;
 		this.inlineResult = status.inline_result === true;
+		this.waitForState = this.lan && status.wait_for_state === true;
 		return status;
 	}
 	async process(imageRequest) {
@@ -6551,7 +6553,7 @@ var BridgeClient = class {
 					timeout: 6e4,
 					signal
 				});
-				if (job.state === "queued") imageRequest.onSubmitted?.(priority);
+				imageRequest.onSubmitted?.(priority);
 				break;
 			} catch (error) {
 				if (!(error instanceof BridgeHttpError) || ![429, 503].includes(error.status) || Date.now() >= deadline) throw error;
@@ -6564,8 +6566,10 @@ var BridgeClient = class {
 			onState(job.state);
 			if (job.state === "failed" || job.state === "cancelled") throw new Error(job.error || job.state);
 			if (Date.now() > deadline) throw new Error("chaiNNer job timed out.");
-			await delay(signal, pollInterval);
-			job = this.remote ? await this.relay(this.inlineResult ? "poll" : "job", { id }, { signal }) : await this.api(\`/jobs/\${id}\`, { signal });
+			const previous = job.state;
+			if (!this.waitForState) await delay(signal, pollInterval);
+			job = this.remote ? await this.relay(this.inlineResult ? "poll" : "job", { id }, { signal }) : await this.api(\`/jobs/\${id}\${this.waitForState ? \`?wait_while=\${previous}\` : ""}\`, { signal });
+			if (this.waitForState && job.state === previous) await delay(signal, 150);
 		}
 		onState("receiving");
 		if (this.remote) {
@@ -6630,12 +6634,14 @@ var ReadingQueue = class {
 	results = /* @__PURE__ */ new Map();
 	attempted = /* @__PURE__ */ new Set();
 	processor;
+	prioritizeVisible;
 	onResult;
 	onState;
 	onError;
 	objectUrls;
 	constructor(options) {
 		this.processor = options.processor;
+		this.prioritizeVisible = options.prioritizeVisible ?? false;
 		this.onResult = options.onResult;
 		this.onState = options.onState;
 		this.onError = options.onError;
@@ -6681,54 +6687,73 @@ var ReadingQueue = class {
 		for (const key of this.attempted) if (!this.desired.has(key) && !this.results.has(key)) this.attempted.delete(key);
 		for (const target of targets) {
 			const result = this.results.get(target.key);
-			if (result) {
-				this.onResult(target, result.url);
-				continue;
-			}
-			if (this.attempted.has(target.key)) continue;
-			this.attempted.add(target.key);
-			const id = crypto.randomUUID();
-			const controller = new AbortController();
-			const task = {
-				id,
-				controller,
-				priority: target.priority,
-				updating: false,
-				target
-			};
-			this.tasks.set(target.key, task);
-			this.onState(target, "queued");
-			this.processor.process({
-				source: target.downloadSource ?? target.source,
-				chapterPage: target.chapterPage,
-				id,
-				get priority() {
-					return task.priority;
-				},
-				onSubmitted: (priority) => {
-					task.submittedPriority = priority;
-					this.syncPriority(task);
-				},
-				signal: controller.signal,
-				onState: (state) => {
-					if (this.tasks.get(target.key) === task) this.onState(target, state);
-				}
-			}).then((blob) => {
-				if (controller.signal.aborted || this.tasks.get(target.key) !== task || !this.desired.has(target.key)) return;
-				const url = this.objectUrls.create(blob);
-				this.results.set(target.key, {
-					url,
-					target
-				});
-				this.onResult(target, url);
-				return this.onState(target, "ready");
-			}).catch((error) => {
-				if (!controller.signal.aborted && this.tasks.get(target.key) === task) this.onError(target, error);
-			}).finally(() => {
-				if (this.tasks.get(target.key) === task) this.tasks.delete(target.key);
-				this.processor.cancel(id).catch(() => {});
-			});
+			if (result) this.onResult(target, result.url);
 		}
+		this.startDesired();
+	}
+	startDesired() {
+		if (!this.prioritizeVisible) {
+			for (const target of this.desired.values()) this.start(target);
+			return;
+		}
+		for (const target of this.desired.values()) if (target.priority === 0) this.start(target);
+		const running = [...this.tasks.values()];
+		if (running.some((t) => t.priority === 0 && t.submittedPriority === void 0)) return;
+		let available = 2 - running.filter((t) => t.priority > 0).length;
+		for (const target of this.desired.values()) {
+			if (available <= 0) break;
+			if (target.priority > 0 && this.start(target)) available -= 1;
+		}
+	}
+	start(target) {
+		if (this.results.has(target.key) || this.attempted.has(target.key)) return false;
+		this.attempted.add(target.key);
+		const id = crypto.randomUUID();
+		const controller = new AbortController();
+		const task = {
+			id,
+			controller,
+			priority: target.priority,
+			updating: false,
+			target
+		};
+		this.tasks.set(target.key, task);
+		this.onState(target, "queued");
+		this.processor.process({
+			source: target.downloadSource ?? target.source,
+			chapterPage: target.chapterPage,
+			id,
+			get priority() {
+				return task.priority;
+			},
+			onSubmitted: (priority) => {
+				if (this.tasks.get(target.key) !== task) return;
+				task.submittedPriority = priority;
+				this.syncPriority(task);
+				if (this.prioritizeVisible) this.startDesired();
+			},
+			signal: controller.signal,
+			onState: (state) => {
+				if (this.tasks.get(target.key) === task) this.onState(target, state);
+			}
+		}).then((blob) => {
+			if (controller.signal.aborted || this.tasks.get(target.key) !== task || !this.desired.has(target.key)) return;
+			const url = this.objectUrls.create(blob);
+			this.results.set(target.key, {
+				url,
+				target
+			});
+			this.onResult(target, url);
+			return this.onState(target, "ready");
+		}).catch((error) => {
+			if (!controller.signal.aborted && this.tasks.get(target.key) === task) this.onError(target, error);
+		}).finally(() => {
+			this.processor.cancel(id).catch(() => {});
+			if (this.tasks.get(target.key) !== task) return;
+			this.tasks.delete(target.key);
+			if (this.prioritizeVisible) this.startDesired();
+		});
+		return true;
 	}
 	dispose() {
 		this.reconcile([], /* @__PURE__ */ new Set());
@@ -6775,6 +6800,7 @@ const updateImage = (target, url) => {
 };
 const makeQueue = (processor) => new ReadingQueue({
 	processor,
+	prioritizeVisible: processor.lan,
 	onResult: updateImage,
 	onState: (target, state) => {
 		if (store.imgMap[target.url]) setState("imgMap", target.url, {
@@ -6915,8 +6941,10 @@ helper.createEffectOn(() => {
 		retryVersion()
 	]);
 	const visible = store.option.scrollMode.enabled ? [...new Set(store.pageList.slice(store.showRange[0], store.showRange[1] + 1).flat())].filter((index) => index >= 0) : activePage();
-	const indexes = readingWindow(visible, store.imgList.length, config.preload);
-	const current = new Set(visible);
+	const current = new Set(visible.filter((index) => index >= 0 && index < pageCount));
+	if (current.size === 0 && pageCount > 0) current.add(0);
+	const indexes = readingWindow([...current], pageCount, config.preload);
+	const lastVisible = Math.max(-1, ...current);
 	return {
 		enabled,
 		key,
@@ -6935,7 +6963,7 @@ helper.createEffectOn(() => {
 					page: index + 1,
 					pageCount
 				} : void 0,
-				priority: current.has(index) ? 0 : index + 1
+				priority: current.has(index) ? 0 : index - lastVisible
 			};
 		})
 	};
@@ -11319,10 +11347,10 @@ const mobileApi = new class {
 	}, ...args);
 	eachGet = (url, details) => request.eachApi(url, [
 		"https://api.mangacopy.com",
-		"https://api.copy4000.com",
-		"https://api.2026copy.com",
 		"https://api.copy3000.com",
+		"https://api.copy4000.com",
 		"https://api.copy5000.com",
+		"https://api.2026copy.com",
 		"https://mapi.copy20.com"
 	], {
 		responseType: "json",
@@ -11353,16 +11381,16 @@ const pcApi = new class {
 	}, ...args);
 	eachGet = (url, details) => request.eachApi(url, [
 		"https://api.2024manga.com",
-		"https://api.manga2025.com",
-		"https://m.manga2025.com",
-		"https://mapi.hotmangasd.com",
-		"https://mapi.fgjfghkkcenter.club",
-		"https://mapi.hotmangasg.com",
-		"https://mapi.fgjfghkk.club",
 		"https://mapi.elfgjfghkk.club",
+		"https://mapi.hotmangasg.com",
+		"https://api.manga2025.com",
+		"https://mapi.hotmangasd.com",
 		"https://www.manga2026.xyz",
+		"https://mapi.fgjfghkk.club",
 		"https://mapi.hotmangasf.com",
-		"https://www.manga2025.com"
+		"https://m.manga2025.com",
+		"https://www.manga2025.com",
+		"https://mapi.fgjfghkkcenter.club"
 	], {
 		responseType: "json",
 		headers: this.headers,

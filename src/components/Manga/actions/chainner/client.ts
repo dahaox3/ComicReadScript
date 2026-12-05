@@ -5,6 +5,7 @@ import { type ImageRequest } from './queue';
 export type BridgeStatus = {
   protocol: number;
   binary_upload?: boolean;
+  wait_for_state?: boolean;
   chapter_requests?: boolean;
   inline_result?: boolean;
   fingerprint: string;
@@ -72,6 +73,7 @@ const delay = (signal: AbortSignal, milliseconds: number) =>
 export class BridgeClient {
   private binaryUpload = false;
   private inlineResult = false;
+  private waitForState = false;
   readonly baseUrl: string;
   readonly lan: boolean;
   readonly remote: boolean;
@@ -176,6 +178,7 @@ export class BridgeClient {
       throw new Error('Unsupported chaiNNer image service.');
     this.binaryUpload = status.binary_upload === true;
     this.inlineResult = status.inline_result === true;
+    this.waitForState = this.lan && status.wait_for_state === true;
     return status;
   }
 
@@ -224,7 +227,7 @@ export class BridgeClient {
               timeout: 60_000,
               signal,
             });
-        if (job.state === 'queued') imageRequest.onSubmitted?.(priority);
+        imageRequest.onSubmitted?.(priority);
         break;
       } catch (error) {
         if (
@@ -243,14 +246,20 @@ export class BridgeClient {
       if (job.state === 'failed' || job.state === 'cancelled')
         throw new Error(job.error || job.state);
       if (Date.now() > deadline) throw new Error('chaiNNer job timed out.');
-      await delay(signal, pollInterval);
+      const previous = job.state;
+      if (!this.waitForState) await delay(signal, pollInterval);
       job = this.remote
         ? await this.relay<BridgeJob>(
             this.inlineResult ? 'poll' : 'job',
             { id },
             { signal },
           )
-        : await this.api<BridgeJob>(`/jobs/${id}`, { signal });
+        : await this.api<BridgeJob>(
+            `/jobs/${id}${this.waitForState ? `?wait_while=${previous}` : ''}`,
+            { signal },
+          );
+      // A saturated server may return a snapshot without waiting.
+      if (this.waitForState && job.state === previous) await delay(signal, 150);
     }
     onState('receiving');
     if (this.remote) {
