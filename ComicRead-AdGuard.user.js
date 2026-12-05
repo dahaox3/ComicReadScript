@@ -3,7 +3,7 @@
 // @name:en         ComicRead chaiNNer
 // @name:ru         ComicRead chaiNNer
 // @namespace       dahaox3/ComicReadScript/chainner
-// @version         12.15.0-chainner.5
+// @version         12.15.0-chainner.6
 // @description     为漫画站增加双页阅读、翻译等优化体验的增强功能。百合会（记录阅读历史、自动签到等）、百合会新站、E-Hentai（关联外站、快捷收藏、标签染色、识别广告页等）、nhentai（彻底屏蔽漫画、无限滚动）、Yurifans（自动签到）、拷贝漫画(copymanga)（显示最后阅读记录、解锁隐藏漫画）、再漫画、漫画柜(manhuagui)、动漫屋(dm5)、mangabz、komiic、無限動漫、绅士漫画(wnacg)、禁漫天堂、NoyAcg、熱辣漫畫、hanime1、E-Hentai 镜像站、hitomi、hdoujin、SchaleNetwork、nude-moon、HentaiZap、IMHentai、HentaiEra、HentaiEnvy、EAHentai、HentaiNexus、AsmHentai、3Hentai、MangaDex、welovemanga、kisslove(klz9)、Pawchive、kemono、nekohouse、Pixiv、微博、明日方舟泰拉记事社、Postimages、ニコニコ漫画、最前線、芸能ヌード、Suwayomi、LANraragi
 // @description:en  Add dual-page reading, translation and other enhancements to comic sites. E-Hentai (Associate nhentai, Quick favorite, Colorize tags, Floating tag list, etc.) | nhentai (Totally block comics, Auto page turning) | E-Hentai 镜像站 | hitomi | hdoujin | SchaleNetwork | nude-moon | HentaiZap | IMHentai | HentaiEra | HentaiEnvy | EAHentai | HentaiNexus | AsmHentai | 3Hentai | Pawchive | kemono | nekohouse | MangaDex | welovemanga | kisslove(klz9)
 // @description:ru  Добавляет расширенные функции для удобства на сайт, такие как двухстраничный режим и перевод.
@@ -115,19 +115,19 @@
 // @connect         *
 // @connect         api.2024manga.com
 // @connect         api.manga2025.com
-// @connect         www.manga2025.com
 // @connect         m.manga2025.com
 // @connect         mapi.hotmangasd.com
-// @connect         mapi.hotmangasf.com
 // @connect         mapi.fgjfghkkcenter.club
-// @connect         www.manga2026.xyz
 // @connect         mapi.hotmangasg.com
-// @connect         mapi.elfgjfghkk.club
 // @connect         mapi.fgjfghkk.club
+// @connect         mapi.elfgjfghkk.club
+// @connect         www.manga2026.xyz
+// @connect         mapi.hotmangasf.com
+// @connect         www.manga2025.com
 // @connect         api.mangacopy.com
 // @connect         api.copy4000.com
-// @connect         api.copy3000.com
 // @connect         api.2026copy.com
+// @connect         api.copy3000.com
 // @connect         api.copy5000.com
 // @connect         mapi.copy20.com
 // @grant           GM_getValue
@@ -6530,6 +6530,7 @@ const delay = (signal, milliseconds) => new Promise((resolve, reject) => {
 });
 var BridgeClient = class {
 	binaryUpload = false;
+	inlineResult = false;
 	baseUrl;
 	lan;
 	remote;
@@ -6596,6 +6597,7 @@ var BridgeClient = class {
 		const status = this.remote ? await this.relay("status", {}, { signal }) : await this.api("/status", { signal });
 		if (status.protocol !== 1 || !status.fingerprint || this.remote && status.chapter_requests !== true) throw new Error("Unsupported chaiNNer image service.");
 		this.binaryUpload = status.binary_upload === true;
+		this.inlineResult = status.inline_result === true;
 		return status;
 	}
 	async process(imageRequest) {
@@ -6608,14 +6610,14 @@ var BridgeClient = class {
 				signal,
 				noTip: true
 			});
-		}
+		} else if (imageRequest.priority > 0) await delay(signal, 160);
 		signal.throwIfAborted();
 		const form = blob && !this.binaryUpload ? new FormData() : void 0;
 		if (form && blob) {
 			form.append("image", blob, "page");
 			form.append("request_id", id);
 		}
-		const pollInterval = this.remote ? 1200 : 300;
+		const pollInterval = this.remote ? 850 : 300;
 		const deadline = Date.now() + 6e5;
 		let job;
 		while (true) {
@@ -6650,11 +6652,11 @@ var BridgeClient = class {
 			if (job.state === "failed" || job.state === "cancelled") throw new Error(job.error || job.state);
 			if (Date.now() > deadline) throw new Error("chaiNNer job timed out.");
 			await delay(signal, pollInterval);
-			job = this.remote ? await this.relay("job", { id }, { signal }) : await this.api(\`/jobs/\${id}\`, { signal });
+			job = this.remote ? await this.relay(this.inlineResult ? "poll" : "job", { id }, { signal }) : await this.api(\`/jobs/\${id}\`, { signal });
 		}
 		onState("receiving");
 		if (this.remote) {
-			const { image, mime } = await this.relay("result", { id }, {
+			const { image, mime } = job.image ? job : await this.relay("result", { id }, {
 				signal,
 				timeout: 6e4
 			});
@@ -11405,8 +11407,8 @@ const mobileApi = new class {
 	eachGet = (url, details) => request.eachApi(url, [
 		"https://api.mangacopy.com",
 		"https://api.copy4000.com",
-		"https://api.copy3000.com",
 		"https://api.2026copy.com",
+		"https://api.copy3000.com",
 		"https://api.copy5000.com",
 		"https://mapi.copy20.com"
 	], {
@@ -11439,15 +11441,15 @@ const pcApi = new class {
 	eachGet = (url, details) => request.eachApi(url, [
 		"https://api.2024manga.com",
 		"https://api.manga2025.com",
-		"https://www.manga2025.com",
 		"https://m.manga2025.com",
 		"https://mapi.hotmangasd.com",
-		"https://mapi.hotmangasf.com",
 		"https://mapi.fgjfghkkcenter.club",
-		"https://www.manga2026.xyz",
 		"https://mapi.hotmangasg.com",
+		"https://mapi.fgjfghkk.club",
 		"https://mapi.elfgjfghkk.club",
-		"https://mapi.fgjfghkk.club"
+		"https://www.manga2026.xyz",
+		"https://mapi.hotmangasf.com",
+		"https://www.manga2025.com"
 	], {
 		responseType: "json",
 		headers: this.headers,

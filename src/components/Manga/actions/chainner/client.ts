@@ -6,6 +6,7 @@ export type BridgeStatus = {
   protocol: number;
   binary_upload?: boolean;
   chapter_requests?: boolean;
+  inline_result?: boolean;
   fingerprint: string;
   paused: boolean;
   queued: number;
@@ -16,6 +17,8 @@ export type BridgeJob = {
   state: 'queued' | 'processing' | 'ready' | 'cancelled' | 'failed';
   cached: boolean;
   error?: string;
+  image?: string;
+  mime?: string;
 };
 
 export type BridgeConfig = { serverUrl: string; token: string };
@@ -68,6 +71,7 @@ const delay = (signal: AbortSignal, milliseconds: number) =>
 
 export class BridgeClient {
   private binaryUpload = false;
+  private inlineResult = false;
   readonly baseUrl: string;
   readonly lan: boolean;
   readonly remote: boolean;
@@ -171,6 +175,7 @@ export class BridgeClient {
     )
       throw new Error('Unsupported chaiNNer image service.');
     this.binaryUpload = status.binary_upload === true;
+    this.inlineResult = status.inline_result === true;
     return status;
   }
 
@@ -182,6 +187,9 @@ export class BridgeClient {
     if (!this.remote) {
       onState('downloading');
       blob = await downloadImg(source, { signal, noTip: true });
+    } else if (imageRequest.priority > 0) {
+      // Give the visible page time to claim the worker before speculative work.
+      await delay(signal, 160);
     }
     signal.throwIfAborted();
     const form = blob && !this.binaryUpload ? new FormData() : undefined;
@@ -189,7 +197,7 @@ export class BridgeClient {
       form.append('image', blob, 'page');
       form.append('request_id', id);
     }
-    const pollInterval = this.remote ? 1200 : 300;
+    const pollInterval = this.remote ? 850 : 300;
     const deadline = Date.now() + 10 * 60_000;
     let job: BridgeJob;
     while (true) {
@@ -237,16 +245,22 @@ export class BridgeClient {
       if (Date.now() > deadline) throw new Error('chaiNNer job timed out.');
       await delay(signal, pollInterval);
       job = this.remote
-        ? await this.relay<BridgeJob>('job', { id }, { signal })
+        ? await this.relay<BridgeJob>(
+            this.inlineResult ? 'poll' : 'job',
+            { id },
+            { signal },
+          )
         : await this.api<BridgeJob>(`/jobs/${id}`, { signal });
     }
     onState('receiving');
     if (this.remote) {
-      const { image, mime } = await this.relay<{ image: string; mime: string }>(
-        'result',
-        { id },
-        { signal, timeout: 60_000 },
-      );
+      const { image, mime } = job.image
+        ? job
+        : await this.relay<{ image: string; mime: string }>(
+            'result',
+            { id },
+            { signal, timeout: 60_000 },
+          );
       if (mime !== 'image/webp' || !image)
         throw new Error('Invalid Colab image result.');
       const decoded = atob(image);

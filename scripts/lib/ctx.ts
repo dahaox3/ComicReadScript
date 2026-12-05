@@ -91,7 +91,7 @@ export const meta = {
   'name:en': 'ComicRead chaiNNer',
   'name:ru': 'ComicRead chaiNNer',
   namespace: 'dahaox3/ComicReadScript/chainner',
-  version: `${pkg.version}-chainner.5`,
+  version: `${pkg.version}-chainner.6`,
   description: `${zh.description}${getSupportSiteList()
     .map((site) =>
       site.replace(/^[^[]*\[(?<text>[^\]]+)\]\([^)]+\).*$/u, '$<text>'),

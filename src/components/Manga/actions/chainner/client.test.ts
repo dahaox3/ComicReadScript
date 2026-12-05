@@ -82,19 +82,21 @@ describe('chaiNNer client', () => {
       .mockResolvedValueOnce(
         response(200, {
           status: 200,
-          data: { protocol: 1, chapter_requests: true, fingerprint: 'work' },
+          data: {
+            protocol: 1,
+            chapter_requests: true,
+            inline_result: true,
+            fingerprint: 'work',
+          },
         }),
       )
       .mockResolvedValueOnce(
         response(200, { status: 200, data: { state: 'queued' } }),
       )
       .mockResolvedValueOnce(
-        response(200, { status: 200, data: { state: 'ready' } }),
-      )
-      .mockResolvedValueOnce(
         response(200, {
           status: 200,
-          data: { image: 'cGFnZQ==', mime: 'image/webp' },
+          data: { state: 'ready', image: 'cGFnZQ==', mime: 'image/webp' },
         }),
       );
     await client.status();
@@ -119,9 +121,32 @@ describe('chaiNNer client', () => {
     expect(requests).toStrictEqual([
       { action: 'status', token },
       { action: 'submit', token, id: 'page-2', priority: 0, ...chapterPage },
-      { action: 'job', token, id: 'page-2' },
-      { action: 'result', token, id: 'page-2' },
+      { action: 'poll', token, id: 'page-2' },
     ]);
+  });
+
+  it('does not enqueue a remote preload that disappears during a fast page turn', async () => {
+    const client = new BridgeClient({
+      serverUrl: 'https://script.google.com/macros/s/fake-deployment/exec',
+      token: 'test-mobile-token-0123456789-abcdef',
+    });
+    const controller = new AbortController();
+    const pending = client.process({
+      source: 'blob:must-not-upload',
+      chapterPage: {
+        chapter: 'https://manga.example/chapter',
+        page: 3,
+        pageCount: 20,
+      },
+      id: 'page-3',
+      priority: 3,
+      signal: controller.signal,
+      onState: vi.fn<(state: string) => void>(),
+    });
+    controller.abort();
+    await expect(pending).rejects.toThrow('Aborted');
+    expect(transport.request).not.toHaveBeenCalled();
+    expect(transport.downloadImg).not.toHaveBeenCalled();
   });
 
   it('retries queue backpressure without re-downloading or changing request identity', async () => {
