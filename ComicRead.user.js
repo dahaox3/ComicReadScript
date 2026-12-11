@@ -3,7 +3,7 @@
 // @name:en         ComicRead chaiNNer
 // @name:ru         ComicRead chaiNNer
 // @namespace       dahaox3/ComicReadScript/chainner
-// @version         12.15.0-chainner.14
+// @version         12.15.0-chainner.15
 // @description     为漫画站增加双页阅读、翻译等优化体验的增强功能。百合会（记录阅读历史、自动签到等）、百合会新站、E-Hentai（关联外站、快捷收藏、标签染色、识别广告页等）、nhentai（彻底屏蔽漫画、无限滚动）、Yurifans（自动签到）、拷贝漫画(copymanga)（显示最后阅读记录、解锁隐藏漫画）、再漫画、漫画柜(manhuagui)、动漫屋(dm5)、mangabz、komiic、無限動漫、绅士漫画(wnacg)、禁漫天堂、NoyAcg、熱辣漫畫、hanime1、E-Hentai 镜像站、hitomi、hdoujin、SchaleNetwork、nude-moon、HentaiZap、IMHentai、HentaiEra、HentaiEnvy、EAHentai、HentaiNexus、AsmHentai、3Hentai、MangaDex、welovemanga、kisslove(klz9)、Pawchive、kemono、nekohouse、Pixiv、微博、明日方舟泰拉记事社、Postimages、ニコニコ漫画、最前線、芸能ヌード、Suwayomi、LANraragi
 // @description:en  Add dual-page reading, translation and other enhancements to comic sites. E-Hentai (Associate nhentai, Quick favorite, Colorize tags, Floating tag list, etc.) | nhentai (Totally block comics, Auto page turning) | E-Hentai 镜像站 | hitomi | hdoujin | SchaleNetwork | nude-moon | HentaiZap | IMHentai | HentaiEra | HentaiEnvy | EAHentai | HentaiNexus | AsmHentai | 3Hentai | Pawchive | kemono | nekohouse | MangaDex | welovemanga | kisslove(klz9)
 // @description:ru  Добавляет расширенные функции для удобства на сайт, такие как двухстраничный режим и перевод.
@@ -3303,6 +3303,7 @@ let components_IconButton = require("components/IconButton");
 let fflate = require("fflate");
 let userscript_supportWorker = require("userscript/supportWorker");
 //#region src/components/Manga/store/image.ts
+const usesOriginalBlob = (mode) => mode === "shared" || mode === "alignment";
 const imgState = {
 	imgMap: {},
 	imgList: [],
@@ -4099,7 +4100,9 @@ const loadState = {
 	/** 当前 loadType === 'loading' 的图片 url 集合 */
 	loadingUrlSet: new helper.ReactiveSet(),
 	/** 正在下载到 Blob 的原图 */
-	abortMap: /* @__PURE__ */ new Map()
+	abortMap: /* @__PURE__ */ new Map(),
+	/** URLs whose original Blob is owned only by the layout reader. */
+	alignmentOriginals: /* @__PURE__ */ new Set()
 };
 const setLoadingUrlSet = (urls) => {
 	const current = loadState.loadingUrlSet;
@@ -4112,6 +4115,7 @@ const setLoadingUrlSet = (urls) => {
 /** 在 \`store.imgList\` 或 \`store.imgMap\` 被修改后，进行完整的状态更新 */
 const syncImgLoadState = (state) => {
 	loadState.unloadedUrlSet.clear();
+	for (const url of loadState.alignmentOriginals) if (!state.imgMap[url]) loadState.alignmentOriginals.delete(url);
 	let waitNum = 0;
 	const nextLoading = /* @__PURE__ */ new Set();
 	for (const url of state.imgList) {
@@ -4377,14 +4381,15 @@ const isReadableOriginal = (url, element, img) => {
 		return false;
 	}
 };
-const readEdges = async (url, img, { element, signal }) => {
-	if (element?.naturalWidth && isReadableOriginal(url, element, img)) try {
+const readEdges = async (url, img, { element, onSize, signal }) => {
+	let blob = getOriginalBytes(img);
+	if (!(img.originalLoad === "alignment" && blob !== void 0) && element?.naturalWidth && isReadableOriginal(url, element, img)) try {
 		return sampleEdges(element, element.naturalWidth, element.naturalHeight);
 	} catch (error) {
 		if (!(error instanceof DOMException && error.name === "SecurityError")) throw error;
 	}
 	if (img.width && img.height && img.width / img.height > .88) return null;
-	const blob = getOriginalBytes(img) ?? await request.downloadImg(img.blobUrl ?? url, {
+	if (!blob && img.originalLoad !== "alignment" && img.originalLoad !== "browser") blob = await request.downloadImg(img.blobUrl ?? url, {
 		signal,
 		timeout: 5e3,
 		noTip: true,
@@ -4393,6 +4398,8 @@ const readEdges = async (url, img, { element, signal }) => {
 	if (!blob?.size || signal.aborted) return null;
 	const bitmap = await createImageBitmap(blob);
 	try {
+		if (signal.aborted || store.imgMap[url] !== img) return null;
+		if (!img.width || !img.height) onSize?.(bitmap.width, bitmap.height);
 		return sampleEdges(bitmap, bitmap.width, bitmap.height);
 	} finally {
 		bitmap.close();
@@ -4400,26 +4407,28 @@ const readEdges = async (url, img, { element, signal }) => {
 };
 const shown = () => refsVisible && canAutoAlign(store);
 let refsVisible = false;
-const isNear = (url) => {
+const isNearAlignmentWindow = (url) => {
 	const current = activeImgIndex();
 	return getImgIndexs(url).some((index) => index >= current - 4 && index <= current + 10);
 };
+const wantsAlignmentOriginal = (url) => typeof GM_xmlhttpRequest === "function" && canAutoAlign(store) && !sources.has(url) && isNearAlignmentWindow(url);
 const cancelSamples = (keepNearby = false) => {
-	for (const url of queued.keys()) if (!keepNearby || !isNear(url)) queued.delete(url);
+	for (const url of queued.keys()) if (!keepNearby || !isNearAlignmentWindow(url)) queued.delete(url);
 	for (const [url, controller] of sampling) {
-		if (keepNearby && isNear(url)) continue;
+		if (keepNearby && isNearAlignmentWindow(url)) continue;
 		sampling.delete(url);
 		controller.abort();
 	}
 };
-const samplePage = async (url, original) => {
+const samplePage = async (url, { element, onSize }) => {
 	const img = store.imgMap[url];
 	if (!img || sources.has(url)) return;
 	const controller = new AbortController();
 	sampling.set(url, controller);
 	try {
 		const edges = await readEdges(url, img, {
-			element: original ?? getImgEle(url, true),
+			element: element ?? getImgEle(url, true),
+			onSize,
 			signal: controller.signal
 		}).catch(() => null);
 		if (controller.signal.aborted || store.imgMap[url] !== img) return;
@@ -4451,13 +4460,17 @@ const scheduleSamples = () => {
 		for (const [url, original] of jobs) {
 			if (sampling.size >= maxConcurrentSamples) break;
 			queued.delete(url);
-			if (isNear(url)) samplePage(url, original);
+			if (isNearAlignmentWindow(url)) samplePage(url, original);
 		}
 	}, 65);
 };
-const observeOriginalPage = (url, element) => {
-	if (!shown() || sources.has(url) || sampling.has(url) || !isNear(url)) return;
-	if (element || !queued.has(url)) queued.set(url, element);
+const observeOriginalPage = (url, { element, onSize } = {}) => {
+	if (!shown() || sources.has(url) || sampling.has(url) || !isNearAlignmentWindow(url)) return;
+	const pending = queued.get(url);
+	queued.set(url, {
+		element: element ?? pending?.element,
+		onSize: onSize ?? pending?.onSize
+	});
 	scheduleSamples();
 };
 const watchSpreadAlignment = (isVisible) => {
@@ -5664,13 +5677,30 @@ const resetPage = (state, animation = false) => {
 };
 //#endregion
 //#region src/components/Manga/actions/imageLoad/scheduler.ts
-const canShareOriginal = (src) => {
+const selectOriginalLoad = (src, shareWithChainner) => {
 	try {
-		const { protocol } = new URL(src, document.baseURI);
-		return protocol === "http:" || protocol === "https:";
-	} catch {
-		return false;
-	}
+		const { origin, protocol } = new URL(src, document.baseURI);
+		if (protocol !== "http:" && protocol !== "https:") return;
+		if (shareWithChainner) return "shared";
+		if (origin !== location.origin && wantsAlignmentOriginal(src)) return "alignment";
+	} catch {}
+};
+const releaseFarAlignmentOriginals = () => {
+	if (loadState.alignmentOriginals.size === 0 || store.option.imgRecognition.enabled || store.option.translation.enabled || shouldShareChainnerOriginal()) return;
+	const far = [...loadState.alignmentOriginals].filter((url) => !isNearAlignmentWindow(url) && !getImgEle(url)?.isConnected);
+	if (far.length === 0) return;
+	setState((state) => {
+		for (const url of far) {
+			loadState.alignmentOriginals.delete(url);
+			const img = state.imgMap[url];
+			if (img?.originalLoad !== "alignment" || !img.blobUrl) continue;
+			const { blobUrl } = img;
+			forgetOriginalBytes(img);
+			img.originalLoad = void 0;
+			img.blobUrl = void 0;
+			URL.revokeObjectURL(blobUrl);
+		}
+	});
 };
 /** 获取指定页数下的头/尾图片 */
 const getPageImg = (pageNum, imgType) => {
@@ -5735,10 +5765,11 @@ const planLoadBatch = () => {
 };
 /** 根据当前显示范围重新计算并修改图片加载状态 */
 const updateImgLoadType = helper.singleThreaded(() => {
+	releaseFarAlignmentOriginals();
 	if (store.showRange[0] < 0 || loadState.unloadedUrlSet.size === 0 && loadState.waitUrlImgNum === 0) return;
 	const { loadImgList, waitUrlImgs } = planLoadBatch();
 	store.prop.onWaitUrlImgs?.(waitUrlImgs, imgList());
-	const shareOriginal = !store.option.imgRecognition.enabled && shouldShareChainnerOriginal();
+	const shareWithChainner = !store.option.imgRecognition.enabled && shouldShareChainnerOriginal();
 	setState((state) => {
 		for (const url of /* @__PURE__ */ new Set([...loadState.loadingUrlSet, ...loadImgList])) {
 			const img = state.imgMap[url];
@@ -5746,7 +5777,7 @@ const updateImgLoadType = helper.singleThreaded(() => {
 			if (loadImgList.has(url)) {
 				if (img.loadType !== "loading") {
 					img.loadType = "loading";
-					if (img.originalLoad !== "browser") img.originalLoad = shareOriginal && !img.blobUrl && canShareOriginal(url) ? "shared" : void 0;
+					if (img.originalLoad !== "browser") img.originalLoad = !img.blobUrl && !state.option.imgRecognition.enabled ? selectOriginalLoad(url, shareWithChainner) : void 0;
 					if (!store.option.imgRecognition.enabled && img.width === void 0) setTimeout(checkImgSize, 0, img.src);
 				}
 			} else if (img.loadType === "loading") img.loadType = "wait";
@@ -6754,7 +6785,10 @@ const handleImgLoaded = (url, e) => {
 		updateImgLoadType();
 		store.prop.onLoading?.(imgList(), store.imgMap[url]);
 	}
-	observeOriginalPage(url, e);
+	observeOriginalPage(url, {
+		element: e,
+		onSize: !e && img.originalLoad === "alignment" ? (width, height) => updateImgSize(url, width, height) : void 0
+	});
 	if (!e) return;
 	updateImgSize(url, e.naturalWidth, e.naturalHeight);
 	if (store.option.imgRecognition.enabled && e.src === img.blobUrl && isInRenderRange(url)) setTimeout(handleImgRecognition, 0, url, e);
@@ -6782,9 +6816,10 @@ helper.createEffectOn(showImgList, helper.debounce((list) => {
 }, 500), { defer: true });
 const loadWithBrowser = (url) => {
 	const img = store.imgMap[url];
-	if (img?.originalLoad !== "shared") return;
+	if (!img || !usesOriginalBlob(img.originalLoad)) return;
 	if (img.blobUrl) URL.revokeObjectURL(img.blobUrl);
 	forgetOriginalBytes(img);
+	loadState.alignmentOriginals.delete(url);
 	solid_js.batch(() => {
 		loadState.unloadedUrlSet.add(url);
 		loadState.loadingUrlSet.add(url);
@@ -6798,7 +6833,7 @@ const loadWithBrowser = (url) => {
 };
 const handleSharedOriginalError = (url, element) => {
 	const img = store.imgMap[url];
-	if (!element.isConnected || img?.originalLoad !== "shared" || img.blobUrl !== element.src) return false;
+	if (!element.isConnected || !img || !usesOriginalBlob(img.originalLoad) || img.blobUrl !== element.src) return false;
 	loadWithBrowser(url);
 	return true;
 };
@@ -6818,7 +6853,7 @@ const downloadOriginal = async (url) => {
 	const failed = () => {
 		if (!finish()) return;
 		task.controller.abort();
-		if (img.originalLoad === "shared") loadWithBrowser(url);
+		if (usesOriginalBlob(img.originalLoad)) loadWithBrowser(url);
 		else handleImgError(url);
 	};
 	const timeout = helper.debounce(failed, 3e3);
@@ -6831,6 +6866,7 @@ const downloadOriginal = async (url) => {
 			signal,
 			timeout: 0,
 			noTip: true,
+			retryFetch: img.originalLoad !== "alignment",
 			onprogress({ loaded, total }) {
 				if (loadState.abortMap.get(url) !== task || store.imgMap[url] !== img) return;
 				if (total > 0) setState("imgMap", url, "progress", loaded / total * 100);
@@ -6848,6 +6884,7 @@ const downloadOriginal = async (url) => {
 	if (!finish()) return;
 	const blobUrl = URL.createObjectURL(blob);
 	rememberOriginalBytes(img, blobUrl, blob);
+	if (img.originalLoad === "alignment") loadState.alignmentOriginals.add(url);
 	solid_js.batch(() => {
 		setState("imgMap", url, {
 			blobUrl,
@@ -6861,7 +6898,7 @@ helper.createEffectOn(() => {
 	const downloads = /* @__PURE__ */ new Set();
 	for (const url of loadState.loadingUrlSet) {
 		const img = store.imgMap[url];
-		if (img && !img.blobUrl && img.originalLoad !== "browser" && (recognition || img.originalLoad === "shared")) downloads.add(url);
+		if (img && !img.blobUrl && img.originalLoad !== "browser" && (recognition || usesOriginalBlob(img.originalLoad))) downloads.add(url);
 	}
 	return downloads;
 }, (downloads) => {
@@ -8339,7 +8376,7 @@ const ComicImg = (img) => {
 	});
 	const src = () => {
 		if (img.loadType === "wait") return "";
-		const shared = img.originalLoad === "shared";
+		const shared = usesOriginalBlob(img.originalLoad);
 		const processed = chainnerImageUrl(img);
 		if (processed && (!shared || img.width && img.height)) return processed;
 		if (img.translationType === "show") return img.translationUrl;

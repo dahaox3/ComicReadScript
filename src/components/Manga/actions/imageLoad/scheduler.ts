@@ -1,20 +1,55 @@
 import { clamp, createEffectOn, singleThreaded } from 'helper';
 
 import { setState, store } from '../../store';
+import { type ComicImg } from '../../store/image';
 import { shouldShareChainnerOriginal } from '../chainner';
 import { getImg, getImgEle } from '../helper';
 import { updateImgSize } from '../imageSize';
 import { imgList, preloadNum } from '../memo';
 import { renderImgList } from '../renderPage';
-import { loadState, setLoadingUrlSet } from './state';
+import {
+  isNearAlignmentWindow,
+  wantsAlignmentOriginal,
+} from '../spreadAlignment';
+import { forgetOriginalBytes, loadState, setLoadingUrlSet } from './state';
 
-const canShareOriginal = (src: string) => {
+const selectOriginalLoad = (
+  src: string,
+  shareWithChainner: boolean,
+): ComicImg['originalLoad'] => {
   try {
-    const { protocol } = new URL(src, document.baseURI);
-    return protocol === 'http:' || protocol === 'https:';
-  } catch {
-    return false;
-  }
+    const { origin, protocol } = new URL(src, document.baseURI);
+    if (protocol !== 'http:' && protocol !== 'https:') return;
+    if (shareWithChainner) return 'shared';
+    if (origin !== location.origin && wantsAlignmentOriginal(src))
+      return 'alignment';
+  } catch {}
+};
+
+const releaseFarAlignmentOriginals = () => {
+  if (
+    loadState.alignmentOriginals.size === 0 ||
+    store.option.imgRecognition.enabled ||
+    store.option.translation.enabled ||
+    shouldShareChainnerOriginal()
+  )
+    return;
+  const far = [...loadState.alignmentOriginals].filter(
+    (url) => !isNearAlignmentWindow(url) && !getImgEle(url)?.isConnected,
+  );
+  if (far.length === 0) return;
+  setState((state) => {
+    for (const url of far) {
+      loadState.alignmentOriginals.delete(url);
+      const img = state.imgMap[url];
+      if (img?.originalLoad !== 'alignment' || !img.blobUrl) continue;
+      const { blobUrl } = img;
+      forgetOriginalBytes(img);
+      img.originalLoad = undefined;
+      img.blobUrl = undefined;
+      URL.revokeObjectURL(blobUrl);
+    }
+  });
 };
 
 /** 获取指定页数下的头/尾图片 */
@@ -97,6 +132,7 @@ const planLoadBatch = () => {
 
 /** 根据当前显示范围重新计算并修改图片加载状态 */
 export const updateImgLoadType = singleThreaded(() => {
+  releaseFarAlignmentOriginals();
   if (
     store.showRange[0] < 0 ||
     (loadState.unloadedUrlSet.size === 0 && loadState.waitUrlImgNum === 0)
@@ -107,7 +143,7 @@ export const updateImgLoadType = singleThreaded(() => {
 
   store.prop.onWaitUrlImgs?.(waitUrlImgs, imgList());
 
-  const shareOriginal =
+  const shareWithChainner =
     !store.option.imgRecognition.enabled && shouldShareChainnerOriginal();
   setState((state) => {
     for (const url of new Set([...loadState.loadingUrlSet, ...loadImgList])) {
@@ -119,8 +155,8 @@ export const updateImgLoadType = singleThreaded(() => {
           img.loadType = 'loading';
           if (img.originalLoad !== 'browser')
             img.originalLoad =
-              shareOriginal && !img.blobUrl && canShareOriginal(url)
-                ? 'shared'
+              !img.blobUrl && !state.option.imgRecognition.enabled
+                ? selectOriginalLoad(url, shareWithChainner)
                 : undefined;
           if (!store.option.imgRecognition.enabled && img.width === undefined)
             setTimeout(checkImgSize, 0, img.src);

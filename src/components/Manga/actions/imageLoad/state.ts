@@ -40,6 +40,9 @@ export const loadState = {
 
   /** 正在下载到 Blob 的原图 */
   abortMap: new Map<string, { img: ComicImg; controller: AbortController }>(),
+
+  /** URLs whose original Blob is owned only by the layout reader. */
+  alignmentOriginals: new Set<string>(),
 };
 
 export const setLoadingUrlSet = (urls: ReadonlySet<string>) => {
@@ -55,6 +58,8 @@ export const setLoadingUrlSet = (urls: ReadonlySet<string>) => {
 /** 在 `store.imgList` 或 `store.imgMap` 被修改后，进行完整的状态更新 */
 export const syncImgLoadState = (state: State) => {
   loadState.unloadedUrlSet.clear();
+  for (const url of loadState.alignmentOriginals)
+    if (!state.imgMap[url]) loadState.alignmentOriginals.delete(url);
   let waitNum = 0;
   const nextLoading = new Set<string>();
 

@@ -39,6 +39,10 @@ type SavedLayout = {
   wide: Record<number, SavedWide>;
   gutters?: Record<number, SavedGutter>;
 };
+type OriginalObservation = {
+  element?: HTMLImageElement;
+  onSize?: (width: number, height: number) => void;
+};
 
 const newLayout = (): SavedLayout => ({ pairs: [], wide: {} });
 const [savedLayout, setSavedLayout] = createSignal(newLayout());
@@ -51,7 +55,7 @@ let chapterSources: string[] = [];
 let sampleScheduled = false;
 let lastCandidateCheck = '';
 const sources = new Map<string, PageEdges | null>();
-const queued = new Map<string, HTMLImageElement | undefined>();
+const queued = new Map<string, OriginalObservation>();
 const sampling = new Map<string, AbortController>();
 const maxConcurrentSamples = 3;
 const seamScores = {
@@ -374,9 +378,17 @@ const isReadableOriginal = (
 const readEdges = async (
   url: string,
   img: ComicImg,
-  { element, signal }: { element?: HTMLImageElement; signal: AbortSignal },
+  { element, onSize, signal }: OriginalObservation & { signal: AbortSignal },
 ) => {
-  if (element?.naturalWidth && isReadableOriginal(url, element, img)) {
+  let blob = getOriginalBytes(img);
+  // Decode a shared original asynchronously rather than having drawImage
+  // decode the display image on the reading thread.
+  const useBitmap = img.originalLoad === 'alignment' && blob !== undefined;
+  if (
+    !useBitmap &&
+    element?.naturalWidth &&
+    isReadableOriginal(url, element, img)
+  ) {
     try {
       return sampleEdges(element, element.naturalWidth, element.naturalHeight);
     } catch (error) {
@@ -386,17 +398,26 @@ const readEdges = async (
     }
   }
   if (img.width && img.height && img.width / img.height > 0.88) return null;
-  const blob =
-    getOriginalBytes(img) ??
-    (await downloadImg(img.blobUrl ?? url, {
+  // Managed loads provide their own bytes. Browser fallbacks have already
+  // attempted that transfer, so only previously native images may need a read.
+  if (
+    !blob &&
+    img.originalLoad !== 'alignment' &&
+    img.originalLoad !== 'browser'
+  ) {
+    blob = await downloadImg(img.blobUrl ?? url, {
       signal,
       timeout: 5000,
       noTip: true,
       retryFetch: false,
-    }));
+    });
+  }
   if (!blob?.size || signal.aborted) return null;
   const bitmap = await createImageBitmap(blob);
   try {
+    if (signal.aborted || store.imgMap[url] !== img) return null;
+    // The renderer may not mount a preloaded Blob until the page enters view.
+    if (!img.width || !img.height) onSize?.(bitmap.width, bitmap.height);
     return sampleEdges(bitmap, bitmap.width, bitmap.height);
   } finally {
     bitmap.close();
@@ -406,31 +427,41 @@ const readEdges = async (
 const shown = () => refsVisible && canAutoAlign(store);
 let refsVisible = false;
 
-const isNear = (url: string) => {
+export const isNearAlignmentWindow = (url: string) => {
   const current = activeImgIndex();
   return getImgIndexs(url).some(
     (index) => index >= current - 4 && index <= current + 10,
   );
 };
 
+export const wantsAlignmentOriginal = (url: string) =>
+  typeof GM_xmlhttpRequest === 'function' &&
+  canAutoAlign(store) &&
+  !sources.has(url) &&
+  isNearAlignmentWindow(url);
+
 const cancelSamples = (keepNearby = false) => {
   for (const url of queued.keys())
-    if (!keepNearby || !isNear(url)) queued.delete(url);
+    if (!keepNearby || !isNearAlignmentWindow(url)) queued.delete(url);
   for (const [url, controller] of sampling) {
-    if (keepNearby && isNear(url)) continue;
+    if (keepNearby && isNearAlignmentWindow(url)) continue;
     sampling.delete(url);
     controller.abort();
   }
 };
 
-const samplePage = async (url: string, original?: HTMLImageElement) => {
+const samplePage = async (
+  url: string,
+  { element, onSize }: OriginalObservation,
+) => {
   const img = store.imgMap[url];
   if (!img || sources.has(url)) return;
   const controller = new AbortController();
   sampling.set(url, controller);
   try {
     const edges = await readEdges(url, img, {
-      element: original ?? getImgEle(url, true),
+      element: element ?? getImgEle(url, true),
+      onSize,
       signal: controller.signal,
     }).catch(() => null);
     if (controller.signal.aborted || store.imgMap[url] !== img) return;
@@ -469,17 +500,27 @@ const scheduleSamples = () => {
     for (const [url, original] of jobs) {
       if (sampling.size >= maxConcurrentSamples) break;
       queued.delete(url);
-      if (isNear(url)) void samplePage(url, original);
+      if (isNearAlignmentWindow(url)) void samplePage(url, original);
     }
   }, 65);
 };
 
 export const observeOriginalPage = (
   url: string,
-  element?: HTMLImageElement,
+  { element, onSize }: OriginalObservation = {},
 ) => {
-  if (!shown() || sources.has(url) || sampling.has(url) || !isNear(url)) return;
-  if (element || !queued.has(url)) queued.set(url, element);
+  if (
+    !shown() ||
+    sources.has(url) ||
+    sampling.has(url) ||
+    !isNearAlignmentWindow(url)
+  )
+    return;
+  const pending = queued.get(url);
+  queued.set(url, {
+    element: element ?? pending?.element,
+    onSize: onSize ?? pending?.onSize,
+  });
   scheduleSamples();
 };
 

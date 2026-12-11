@@ -16,7 +16,7 @@ export type ComicImg = {
 
   size: { height: number; width: number };
   blobUrl?: string;
-  originalLoad?: 'shared' | 'browser';
+  originalLoad?: 'shared' | 'alignment' | 'browser';
   progress?: number;
 
   /** 背景色 */
@@ -45,6 +45,9 @@ export type ComicImg = {
 };
 
 export type PageList = ([number] | [number, number])[];
+
+export const usesOriginalBlob = (mode: ComicImg['originalLoad']) =>
+  mode === 'shared' || mode === 'alignment';
 
 /** 值为 boolean 表示是自动修改的，值为 number 表示是手动修改 */
 export type FillEffect = Record<number, boolean | 1 | 0>;

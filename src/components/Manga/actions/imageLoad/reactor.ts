@@ -3,6 +3,7 @@ import { downloadImg } from 'request';
 import { batch } from 'solid-js';
 
 import { setState, store } from '../../store';
+import { usesOriginalBlob } from '../../store/image';
 import { getImg, getImgIndexs } from '../helper';
 import { handleImgRecognition, isInRenderRange } from '../imageRecognition';
 import { updateImgSize } from '../imageSize';
@@ -44,7 +45,13 @@ export const handleImgLoaded = (url: string, e?: HTMLImageElement) => {
     void updateImgLoadType();
     store.prop.onLoading?.(imgList(), store.imgMap[url]);
   }
-  observeOriginalPage(url, e);
+  observeOriginalPage(url, {
+    element: e,
+    onSize:
+      !e && img.originalLoad === 'alignment'
+        ? (width, height) => updateImgSize(url, width, height)
+        : undefined,
+  });
   if (!e) return;
 
   updateImgSize(url, e.naturalWidth, e.naturalHeight);
@@ -88,9 +95,10 @@ createEffectOn(
 
 const loadWithBrowser = (url: string) => {
   const img = store.imgMap[url];
-  if (img?.originalLoad !== 'shared') return;
+  if (!img || !usesOriginalBlob(img.originalLoad)) return;
   if (img.blobUrl) URL.revokeObjectURL(img.blobUrl);
   forgetOriginalBytes(img);
+  loadState.alignmentOriginals.delete(url);
   batch(() => {
     loadState.unloadedUrlSet.add(url);
     loadState.loadingUrlSet.add(url);
@@ -110,7 +118,8 @@ export const handleSharedOriginalError = (
   const img = store.imgMap[url];
   if (
     !element.isConnected ||
-    img?.originalLoad !== 'shared' ||
+    !img ||
+    !usesOriginalBlob(img.originalLoad) ||
     img.blobUrl !== element.src
   )
     return false;
@@ -131,7 +140,7 @@ const downloadOriginal = async (url: string) => {
   const failed = () => {
     if (!finish()) return;
     task.controller.abort();
-    if (img.originalLoad === 'shared') loadWithBrowser(url);
+    if (usesOriginalBlob(img.originalLoad)) loadWithBrowser(url);
     else handleImgError(url);
   };
   // Slow transfers may finish as long as they continue making progress.
@@ -145,6 +154,7 @@ const downloadOriginal = async (url: string) => {
       signal,
       timeout: 0,
       noTip: true,
+      retryFetch: img.originalLoad !== 'alignment',
       onprogress({ loaded, total }) {
         if (loadState.abortMap.get(url) !== task || store.imgMap[url] !== img)
           return;
@@ -164,6 +174,7 @@ const downloadOriginal = async (url: string) => {
   if (!finish()) return;
   const blobUrl = URL.createObjectURL(blob);
   rememberOriginalBytes(img, blobUrl, blob);
+  if (img.originalLoad === 'alignment') loadState.alignmentOriginals.add(url);
   batch(() => {
     setState('imgMap', url, { blobUrl, progress: undefined });
     handleImgLoaded(url);
@@ -180,7 +191,7 @@ createEffectOn(
         img &&
         !img.blobUrl &&
         img.originalLoad !== 'browser' &&
-        (recognition || img.originalLoad === 'shared')
+        (recognition || usesOriginalBlob(img.originalLoad))
       )
         downloads.add(url);
     }

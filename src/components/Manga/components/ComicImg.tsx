@@ -23,7 +23,7 @@ import {
 } from '../actions';
 import classes from '../index.module.css';
 import { refs, setState, store } from '../store';
-import { type ComicImg as TComicImg } from '../store/image';
+import { type ComicImg as TComicImg, usesOriginalBlob } from '../store/image';
 
 export const ComicImg: Component<TComicImg & { index: number }> = (img) => {
   const showState = () => store.imgShowState[img.index];
@@ -40,7 +40,7 @@ export const ComicImg: Component<TComicImg & { index: number }> = (img) => {
 
   const src = () => {
     if (img.loadType === 'wait') return '';
-    const shared = img.originalLoad === 'shared';
+    const shared = usesOriginalBlob(img.originalLoad);
     const processed = chainnerImageUrl(img);
     if (processed && (!shared || (img.width && img.height))) return processed;
     if (img.translationType === 'show') return img.translationUrl;
