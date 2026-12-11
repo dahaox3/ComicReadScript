@@ -157,9 +157,9 @@ export const scrollViewImg = (i: number) => {
 };
 
 /** 跳转到指定图片的显示位置 */
-export const jumpToImg = (index: number, applyLayout = true) => {
+export const jumpToImg = (index: number) => {
   zoom(100);
   if (store.option.scrollMode.enabled) return scrollViewImg(index);
 
-  setState((state) => goToSourceImage(state, index, applyLayout));
+  setState((state) => goToSourceImage(state, index));
 };

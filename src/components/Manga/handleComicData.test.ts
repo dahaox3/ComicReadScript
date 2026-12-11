@@ -24,6 +24,23 @@ const testWide = (
 };
 
 describe('跨页处理', () => {
+  it('preserves manual fills and stops guessing them when auto alignment is off', () => {
+    const pages = (['', 'wide', '', '', ''] as const).map(
+      (type) => ({ type, blankMargin: { left: 0, right: 0.1 } }) as ComicImg,
+    );
+    const manual: FillEffect = { '-1': false };
+    const options = { inferFill: false, switchFill: true };
+    expect(handleComicData(pages, manual, options)).toStrictEqual([
+      [0, -1],
+      [1],
+      [2, 3],
+      [4, -1],
+    ]);
+    expect(manual[-1]).toBe(false);
+    manual[-1] = 1;
+    expect(handleComicData(pages, manual, options)[0]).toStrictEqual([-1, 0]);
+  });
+
   it('uses binding margins to put a chapter opener on the second side', () => {
     const pages = Array.from({ length: 8 }, () => ({ type: '' }) as ComicImg);
     const slots = new Map<number, 0 | 1>([

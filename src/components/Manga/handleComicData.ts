@@ -8,6 +8,7 @@ import { type ComicImg, type FillEffect, type PageList } from './store/image';
 
 type LayoutOptions = {
   switchFill?: boolean;
+  inferFill?: boolean;
   spreads?: ReadonlySet<number>;
   conservative?: boolean;
   slots?: ReadonlyMap<number, 0 | 1>;
@@ -126,6 +127,7 @@ export const handleComicData = (
   fillEffect: FillEffect,
   {
     switchFill,
+    inferFill = true,
     spreads = new Set<number>(),
     conservative,
     slots = new Map<number, 0 | 1>(),
@@ -135,7 +137,7 @@ export const handleComicData = (
     imgList,
     fillEffect,
     nowFillIndex: -1,
-    switchFill,
+    switchFill: inferFill && switchFill,
     spreads,
     slots,
   };
@@ -155,6 +157,7 @@ export const handleComicData = (
     // 在除结尾（可能是汉化组图）外的位置出现了跨页图的话，那张跨页图大概率是页序的「正确答案」
     // 如果这张跨页导致了上面一页缺页，就说明在这之前的填充有误，应该据此调整之前的填充
     if (
+      inferFill &&
       typeof fillEffect[context.nowFillIndex] === 'boolean' &&
       i < imgList.length - 2 &&
       !cacheList.some((index) => spreads.has(index) || slots.has(index)) &&

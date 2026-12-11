@@ -15,6 +15,8 @@ export type Option = {
   dir: 'ltr' | 'rtl';
   /** 默认启用首页填充 */
   firstPageFill: boolean;
+  /** 自动根据原图排列双页 */
+  autoSpreadAlignment: boolean;
   /** 自定义背景色 */
   customBackground?: string;
   /** 禁止自动放大图片 */
@@ -181,6 +183,7 @@ const _defaultOption: Readonly<Option> = {
     shrinkMenu: false,
   },
   firstPageFill: false,
+  autoSpreadAlignment: true,
   disableZoom: false,
   darkMode: undefined,
   swapPageTurnKey: false,

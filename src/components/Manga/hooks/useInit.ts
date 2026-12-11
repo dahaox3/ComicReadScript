@@ -261,7 +261,7 @@ export const useInit = (props: MangaProps) => {
           // 卷轴模式下同步跳转时 DOM 尚未展开，需等渲染稳定
           if (state.option.scrollMode.enabled)
             return setTimeout(scrollViewImg, 500, index);
-          goToSourceImage(state, index, false);
+          goToSourceImage(state, index);
         }
         return;
       }

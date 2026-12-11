@@ -3,7 +3,7 @@
 // @name:en         ComicRead chaiNNer
 // @name:ru         ComicRead chaiNNer
 // @namespace       dahaox3/ComicReadScript/chainner
-// @version         12.15.0-chainner.12
+// @version         12.15.0-chainner.13
 // @description     为漫画站增加双页阅读、翻译等优化体验的增强功能。百合会（记录阅读历史、自动签到等）、百合会新站、E-Hentai（关联外站、快捷收藏、标签染色、识别广告页等）、nhentai（彻底屏蔽漫画、无限滚动）、Yurifans（自动签到）、拷贝漫画(copymanga)（显示最后阅读记录、解锁隐藏漫画）、再漫画、漫画柜(manhuagui)、动漫屋(dm5)、mangabz、komiic、無限動漫、绅士漫画(wnacg)、禁漫天堂、NoyAcg、熱辣漫畫、hanime1、E-Hentai 镜像站、hitomi、hdoujin、SchaleNetwork、nude-moon、HentaiZap、IMHentai、HentaiEra、HentaiEnvy、EAHentai、HentaiNexus、AsmHentai、3Hentai、MangaDex、welovemanga、kisslove(klz9)、Pawchive、kemono、nekohouse、Pixiv、微博、明日方舟泰拉记事社、Postimages、ニコニコ漫画、最前線、芸能ヌード、Suwayomi、LANraragi
 // @description:en  Add dual-page reading, translation and other enhancements to comic sites. E-Hentai (Associate nhentai, Quick favorite, Colorize tags, Floating tag list, etc.) | nhentai (Totally block comics, Auto page turning) | E-Hentai 镜像站 | hitomi | hdoujin | SchaleNetwork | nude-moon | HentaiZap | IMHentai | HentaiEra | HentaiEnvy | EAHentai | HentaiNexus | AsmHentai | 3Hentai | Pawchive | kemono | nekohouse | MangaDex | welovemanga | kisslove(klz9)
 // @description:ru  Добавляет расширенные функции для удобства на сайт, такие как двухстраничный режим и перевод.
@@ -203,6 +203,7 @@ var en_default = {
 		"page_mode_single": "Single page mode",
 		"scroll_mode": "Scroll mode",
 		"translate_current_page": "Translate current page",
+		"undo_split_spread": "Undo this automatic spread pairing",
 		"zoom_in": "Zoom in",
 		"zoom_out": "Zoom out"
 	},
@@ -344,6 +345,7 @@ var en_default = {
 			"dir_rtl": "RTL (Japanese manga)",
 			"disable_auto_enlarge": "Disable image auto-enlarge",
 			"first_page_fill": "Enable first page fill by default",
+			"auto_spread_alignment": "Automatically align double pages",
 			"full_width": "Viewport width",
 			"img_filter": "Image filter",
 			"img_filter_brightness": "Brightness",
@@ -1007,6 +1009,7 @@ var zh_default = {
 		"page_mode_single": "单页模式",
 		"scroll_mode": "卷轴模式",
 		"translate_current_page": "翻译当前页",
+		"undo_split_spread": "撤销这一组自动跨页配对",
 		"zoom_in": "放大",
 		"zoom_out": "缩小"
 	},
@@ -1148,6 +1151,7 @@ var zh_default = {
 			"dir_rtl": "从右到左（日漫）",
 			"disable_auto_enlarge": "禁止图片自动放大",
 			"first_page_fill": "默认启用首页填充",
+			"auto_spread_alignment": "自动双页对齐",
 			"full_width": "视窗宽度",
 			"img_filter": "图片滤镜",
 			"img_filter_brightness": "亮度",
@@ -3434,6 +3438,7 @@ const _defaultOption = {
 		shrinkMenu: false
 	},
 	firstPageFill: false,
+	autoSpreadAlignment: true,
 	disableZoom: false,
 	darkMode: void 0,
 	swapPageTurnKey: false,
@@ -3670,12 +3675,12 @@ const arrangePage = (pageList, { imgList, fillEffect, nowFillIndex, switchFill, 
 	return anotherPageList;
 };
 /** 根据图片比例和填充页设置对漫画图片进行排列 */
-const handleComicData = (imgList, fillEffect, { switchFill, spreads = /* @__PURE__ */ new Set(), conservative, slots = /* @__PURE__ */ new Map() } = {}) => {
+const handleComicData = (imgList, fillEffect, { switchFill, inferFill = true, spreads = /* @__PURE__ */ new Set(), conservative, slots = /* @__PURE__ */ new Map() } = {}) => {
 	const context = {
 		imgList,
 		fillEffect,
 		nowFillIndex: -1,
-		switchFill,
+		switchFill: inferFill && switchFill,
 		spreads,
 		slots
 	};
@@ -3688,7 +3693,7 @@ const handleComicData = (imgList, fillEffect, { switchFill, spreads = /* @__PURE
 			if (Reflect.has(fillEffect, i)) Reflect.deleteProperty(fillEffect, i);
 			continue;
 		}
-		if (typeof fillEffect[context.nowFillIndex] === "boolean" && i < imgList.length - 2 && !cacheList.some((index) => spreads.has(index) || slots.has(index)) && (!conservative || img.width !== void 0 && img.height !== void 0 && img.width / img.height >= 1.15) && (cacheList.length + (fillEffect[context.nowFillIndex] ? 1 : 0)) % 2 === 1) fillEffect[context.nowFillIndex] = !fillEffect[context.nowFillIndex];
+		if (inferFill && typeof fillEffect[context.nowFillIndex] === "boolean" && i < imgList.length - 2 && !cacheList.some((index) => spreads.has(index) || slots.has(index)) && (!conservative || img.width !== void 0 && img.height !== void 0 && img.width / img.height >= 1.15) && (cacheList.length + (fillEffect[context.nowFillIndex] ? 1 : 0)) % 2 === 1) fillEffect[context.nowFillIndex] = !fillEffect[context.nowFillIndex];
 		pageList.push(...arrangePage(cacheList, context), [i]);
 		cacheList.length = 0;
 		if (fillEffect[i] === void 0) fillEffect[i] = false;
@@ -4127,13 +4132,13 @@ const newLayout = () => ({
 	wide: {}
 });
 const [savedLayout, setSavedLayout] = solid_js.createSignal(newLayout());
+const [spreadEvidenceVersion, advanceSpreadEvidence] = solid_js.createSignal(0);
 let chapterKey = "";
 let chapterUrls = [];
 let chapterSources = [];
 let download;
 let sampling = false;
 let lastCandidateCheck = "";
-let sampleVersion = 0;
 const sources = /* @__PURE__ */ new Map();
 const queued = /* @__PURE__ */ new Map();
 const seamScores = {
@@ -4164,7 +4169,7 @@ const sourceIdentity = (src) => {
 		return src;
 	}
 };
-const canAutoAlign = (state) => !state.option.scrollMode.enabled && !state.isMobile && state.imgList.length > 1 && pageNum() === 2;
+const canAutoAlign = (state) => state.option.autoSpreadAlignment && !state.option.scrollMode.enabled && !state.isMobile && state.imgList.length > 1 && pageNum() === 2;
 const beginSpreadChapter = (id, urls) => {
 	if (id === void 0) id = JSON.stringify([
 		location.pathname,
@@ -4195,6 +4200,7 @@ const beginSpreadChapter = (id, urls) => {
 	queued.clear();
 	download?.abort();
 	lastCandidateCheck = "";
+	advanceSpreadEvidence((version) => version + 1);
 	return true;
 };
 const saveLayout = (data) => {
@@ -4270,7 +4276,7 @@ const recognizedGutters = (directPairs) => {
 };
 const commitSpreadAlignment = (state) => {
 	const { dir } = state.option;
-	const check = String(sampleVersion) + dir;
+	const check = String(spreadEvidenceVersion()) + dir;
 	if (check === lastCandidateCheck) return false;
 	lastCandidateCheck = check;
 	const fixed = /* @__PURE__ */ new Set();
@@ -4418,11 +4424,11 @@ const sampleNext = () => {
 			if (controller.signal.aborted || store.imgMap[url] !== img) return;
 			sources.set(url, edges);
 			if (edges) {
-				sampleVersion += 1;
 				for (const index of getImgIndexs(url)) {
 					scoreSeam(index - 1);
 					scoreSeam(index);
 				}
+				advanceSpreadEvidence((version) => version + 1);
 			}
 		} finally {
 			download = void 0;
@@ -4454,12 +4460,16 @@ const watchSpreadAlignment = (isVisible) => {
 };
 //#endregion
 //#region src/components/Manga/actions/pageData.ts
-let recognitionPending = false;
+const [needsResizeLayout, setNeedsResizeLayout] = solid_js.createSignal(false);
 /** 重新计算图片排列 */
 const updatePageData = (state) => {
-	const lastActiveImgIndex = state.pageList[state.activePageIndex]?.find((index) => index !== -1) ?? activeImgIndex();
-	recognitionPending = false;
+	const lastActiveImgIndex = state.pageList[state.activePageIndex]?.find((index) => index !== -1) ?? 0;
+	setNeedsResizeLayout(false);
 	const autoAlign = canAutoAlign(state);
+	const inferFill = state.option.autoSpreadAlignment;
+	if (!inferFill) {
+		for (const key of Object.keys(state.fillEffect).map(Number)) if (typeof state.fillEffect[key] === "boolean") state.fillEffect[key] = key === -1 && state.option.firstPageFill && state.imgList.length > 3;
+	}
 	const newPageList = isOnePageMode() ? state.imgList.map((_, i) => [i]) : handleComicData(state.imgList.map((url, index) => {
 		const img = state.imgMap[url];
 		const known = autoAlign && img.type === void 0 && savedWidePage(index);
@@ -4472,6 +4482,7 @@ const updatePageData = (state) => {
 		};
 	}), state.fillEffect, {
 		switchFill: !autoAlign && state.option.imgRecognition.pageFill,
+		inferFill,
 		spreads: autoAlign ? alignedSpreads(state.option.dir) : void 0,
 		conservative: autoAlign,
 		slots: autoAlign ? gutterSlots(state.option.dir) : void 0
@@ -4479,31 +4490,27 @@ const updatePageData = (state) => {
 	if (autoAlign) rememberWidePages(state, newPageList);
 	if (helper.isEqual(state.pageList, newPageList)) return;
 	state.pageList = newPageList;
-	if (lastActiveImgIndex !== activeImgIndex()) {
-		const newActivePageIndex = state.pageList.findIndex((page) => page.includes(lastActiveImgIndex));
-		if (newActivePageIndex !== -1) state.activePageIndex = newActivePageIndex;
-	}
+	goToSourceImage(state, lastActiveImgIndex);
 };
-const updateScrollingLayout = helper.throttle(() => {
-	if (!canAutoAlign(store)) setState(updatePageData);
-}, 100);
-const updateRecognizedLayout = () => {
-	if (canAutoAlign(store)) recognitionPending = true;
-	else updateScrollingLayout();
-};
-const commitPageData = (state) => {
-	if (!canAutoAlign(state)) return;
-	if (commitSpreadAlignment(state) || recognitionPending) updatePageData(state);
-};
-const goToSourceImage = (state, index, apply = true) => {
-	if (apply) commitPageData(state);
+const updateRecognizedLayout = () => setNeedsResizeLayout(true);
+helper.createEffectOn([
+	spreadEvidenceVersion,
+	needsResizeLayout,
+	() => canAutoAlign(store),
+	() => store.option.dir,
+	() => store.isTurnAnimating || store.isDragMode
+], ([, needsResize, autoAlign, , inMotion]) => {
+	if (inMotion || !needsResize && !autoAlign) return;
+	setState((state) => {
+		if (autoAlign && commitSpreadAlignment(state) || needsResize) updatePageData(state);
+	});
+});
+const goToSourceImage = (state, index) => {
 	const pageIndex = state.pageList.findIndex((page) => page.includes(index));
 	if (pageIndex !== -1) state.activePageIndex = pageIndex;
 };
-/** Go to the same source image even if the target spread changes on this turn. */
 const goToPage = (pageIndex) => setState((state) => {
-	const index = state.pageList[pageIndex]?.find((i) => i !== -1);
-	if (index !== void 0) goToSourceImage(state, index);
+	if (state.pageList[pageIndex]) state.activePageIndex = pageIndex;
 });
 const isCurrentSplitSpread = () => {
 	const [first, second] = store.pageList[store.activePageIndex] ?? [];
@@ -4533,7 +4540,8 @@ helper.createEffectOn([
 	pageNum,
 	isOnePageMode,
 	() => store.option.dir,
-	() => store.option.scrollMode.enabled
+	() => store.option.scrollMode.enabled,
+	() => store.option.autoSpreadAlignment
 ], () => setState(updatePageData));
 //#endregion
 //#region src/components/Manga/actions/memo/observer.ts
@@ -7125,10 +7133,10 @@ const scrollViewImg = (i) => {
 	scrollTo(top);
 };
 /** 跳转到指定图片的显示位置 */
-const jumpToImg = (index, applyLayout = true) => {
+const jumpToImg = (index) => {
 	zoom(100);
 	if (store.option.scrollMode.enabled) return scrollViewImg(index);
-	setState((state) => goToSourceImage(state, index, applyLayout));
+	setState((state) => goToSourceImage(state, index));
 };
 //#endregion
 //#region src/components/Manga/actions/jumpToPage.ts
@@ -7157,7 +7165,7 @@ const jumpToPage = async () => {
 /** 切换页面填充 */
 const switchFillEffect = () => {
 	setState((state) => {
-		if (state.pageList[state.activePageIndex].length !== 2) return;
+		if (state.pageList[state.activePageIndex]?.length !== 2) return;
 		state.fillEffect[nowFillIndex()] = Number(!state.fillEffect[nowFillIndex()]);
 		updatePageData(state);
 	});
@@ -7171,7 +7179,7 @@ const switchScrollMode = () => {
 		state.page.offset.x.px = 0;
 		state.page.offset.y.px = 0;
 	});
-	jumpToImg(index, false);
+	jumpToImg(index);
 };
 /** 切换单双页模式 */
 const switchOnePageMode = () => {
@@ -7187,7 +7195,7 @@ const switchOnePageMode = () => {
 			draftOption.pageNum = state.option.autoSwitchPageMode && newPageNum === autoPageNum() ? 0 : newPageNum;
 		}
 	});
-	jumpToImg(index, false);
+	jumpToImg(index);
 };
 /** 切换阅读方向 */
 const switchDir = () => setOption("dir", store.option.dir === "rtl" ? "ltr" : "rtl");
@@ -7230,20 +7238,9 @@ const switchUpscale = () => {
 const turnPage = withOptionalState((dir, state) => {
 	if (state.option.scrollMode.enabled) return false;
 	const offset = dir === "next" ? 1 : -1;
-	const adjacent = state.pageList[state.activePageIndex + offset];
-	if (!adjacent && !state.show.endPage) {
-		const current = state.pageList[state.activePageIndex];
-		const index = current?.find((i) => i !== -1);
-		if (index !== void 0) {
-			const previousSpread = [...current];
-			goToSourceImage(state, index);
-			if (!helper.isEqual(state.pageList[state.activePageIndex], previousSpread)) return true;
-		}
-	}
-	if (handleEndTurnPage(dir, state) || !adjacent) return false;
-	const index = dir === "next" ? adjacent.find((i) => i !== -1) : adjacent.at(-1);
-	if (index === void 0) return false;
-	goToSourceImage(state, index === -1 ? adjacent[0] : index);
+	const nextPage = state.activePageIndex + offset;
+	if (handleEndTurnPage(dir, state) || !state.pageList[nextPage]) return false;
+	state.activePageIndex = nextPage;
 	return true;
 });
 /** 判断翻页方向 */
@@ -10585,6 +10582,9 @@ const defaultSettingList = () => [
 	[helper.t("other.hotkeys"), SettingHotkeysBlock],
 	[helper.t("other.other"), () => [
 		solid_js_web.createComponent(SettingsItemSwitch, solid_js_web.mergeProps({ get name() {
+			return helper.t("setting.option.auto_spread_alignment");
+		} }, () => bindOption("autoSpreadAlignment"))),
+		solid_js_web.createComponent(SettingsItemSwitch, solid_js_web.mergeProps({ get name() {
 			return helper.t("setting.option.first_page_fill");
 		} }, () => bindOption("firstPageFill"))),
 		solid_js_web.createComponent(SettingsItemSwitch, {
@@ -11245,7 +11245,7 @@ const useInit = (props) => {
 				if (helper.isSafeInteger(initialImgIndex) && state.imgList.length > 1) {
 					const index = helper.clamp(0, initialImgIndex, state.imgList.length - 1);
 					if (state.option.scrollMode.enabled) return setTimeout(scrollViewImg, 500, index);
-					goToSourceImage(state, index, false);
+					goToSourceImage(state, index);
 				}
 				return;
 			}
@@ -11367,7 +11367,6 @@ exports.chainnerImageUrl = chainnerImageUrl;
 exports.chainnerReaderVisible = chainnerReaderVisible;
 exports.checkImgSize = checkImgSize;
 exports.clearChainnerCache = clearChainnerCache;
-exports.commitPageData = commitPageData;
 exports.constantScroll = constantScroll;
 exports.contentHeight = contentHeight;
 exports.cotransSettings = cotransSettings;

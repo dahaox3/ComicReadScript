@@ -42,6 +42,8 @@ type SavedLayout = {
 
 const newLayout = (): SavedLayout => ({ pairs: [], wide: {} });
 const [savedLayout, setSavedLayout] = createSignal(newLayout());
+const [spreadEvidenceVersion, advanceSpreadEvidence] = createSignal(0);
+export { spreadEvidenceVersion };
 
 let chapterKey = '';
 let chapterUrls: string[] = [];
@@ -49,7 +51,6 @@ let chapterSources: string[] = [];
 let download: AbortController | undefined;
 let sampling = false;
 let lastCandidateCheck = '';
-let sampleVersion = 0;
 const sources = new Map<string, PageEdges | null>();
 const queued = new Map<string, HTMLImageElement | undefined>();
 const seamScores = {
@@ -86,6 +87,7 @@ const sourceIdentity = (src: string) => {
 };
 
 export const canAutoAlign = (state: State) =>
+  state.option.autoSpreadAlignment &&
   !state.option.scrollMode.enabled &&
   !state.isMobile &&
   state.imgList.length > 1 &&
@@ -134,6 +136,7 @@ export const beginSpreadChapter = (id: string | undefined, urls: string[]) => {
   queued.clear();
   download?.abort();
   lastCandidateCheck = '';
+  advanceSpreadEvidence((version) => version + 1);
   return true;
 };
 
@@ -230,7 +233,7 @@ const recognizedGutters = (directPairs: readonly SavedPair[]) => {
 
 export const commitSpreadAlignment = (state: State) => {
   const { dir } = state.option;
-  const check = String(sampleVersion) + dir;
+  const check = String(spreadEvidenceVersion()) + dir;
   if (check === lastCandidateCheck) return false;
   lastCandidateCheck = check;
 
@@ -425,11 +428,11 @@ const sampleNext = () => {
       if (controller.signal.aborted || store.imgMap[url] !== img) return;
       sources.set(url, edges);
       if (edges) {
-        sampleVersion += 1;
         for (const index of getImgIndexs(url)) {
           scoreSeam(index - 1);
           scoreSeam(index);
         }
+        advanceSpreadEvidence((version) => version + 1);
       }
     } finally {
       download = undefined;

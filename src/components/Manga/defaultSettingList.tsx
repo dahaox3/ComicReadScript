@@ -556,6 +556,10 @@ export const defaultSettingList: () => SettingList = () => [
     () => (
       <>
         <SettingsItemSwitch
+          name={t('setting.option.auto_spread_alignment')}
+          {...bindOption('autoSpreadAlignment')}
+        />
+        <SettingsItemSwitch
           name={t('setting.option.first_page_fill')}
           {...bindOption('firstPageFill')}
         />

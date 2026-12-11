@@ -1,9 +1,9 @@
-import { createEffectOn, isEqual, throttle } from 'helper';
+import { createEffectOn, isEqual } from 'helper';
+import { createSignal } from 'solid-js';
 
 import { handleComicData } from '../handleComicData';
 import { type State, setState, store } from '../store';
 import { type PageList } from '../store/image';
-import { activeImgIndex } from './memo/img';
 import { isOnePageMode, pageNum } from './memo/options';
 import {
   alignedSpreads,
@@ -13,18 +13,26 @@ import {
   rejectSpread,
   rememberWidePages,
   savedWidePage,
+  spreadEvidenceVersion,
 } from './spreadAlignment';
 
-let recognitionPending = false;
+const [needsResizeLayout, setNeedsResizeLayout] = createSignal(false);
 
 /** 重新计算图片排列 */
 export const updatePageData = (state: State) => {
   const lastActiveImgIndex =
-    state.pageList[state.activePageIndex]?.find((index) => index !== -1) ??
-    activeImgIndex();
-  recognitionPending = false;
+    state.pageList[state.activePageIndex]?.find((index) => index !== -1) ?? 0;
+  setNeedsResizeLayout(false);
 
   const autoAlign = canAutoAlign(state);
+  const inferFill = state.option.autoSpreadAlignment;
+  if (!inferFill) {
+    // Keep manual values (0 or 1) while removing inferred fills.
+    for (const key of Object.keys(state.fillEffect).map(Number))
+      if (typeof state.fillEffect[key] === 'boolean')
+        state.fillEffect[key] =
+          key === -1 && state.option.firstPageFill && state.imgList.length > 3;
+  }
   const newPageList: PageList = isOnePageMode()
     ? state.imgList.map((_, i) => [i])
     : handleComicData(
@@ -43,6 +51,7 @@ export const updatePageData = (state: State) => {
         state.fillEffect,
         {
           switchFill: !autoAlign && state.option.imgRecognition.pageFill,
+          inferFill,
           spreads: autoAlign ? alignedSpreads(state.option.dir) : undefined,
           conservative: autoAlign,
           slots: autoAlign ? gutterSlots(state.option.dir) : undefined,
@@ -53,39 +62,36 @@ export const updatePageData = (state: State) => {
   state.pageList = newPageList;
 
   // 在图片排列改变后自动跳转回原先显示图片所在的页数
-  if (lastActiveImgIndex !== activeImgIndex()) {
-    const newActivePageIndex = state.pageList.findIndex((page) =>
-      page.includes(lastActiveImgIndex),
-    );
-    if (newActivePageIndex !== -1) state.activePageIndex = newActivePageIndex;
-  }
-};
-const updateScrollingLayout = throttle(() => {
-  if (!canAutoAlign(store)) setState(updatePageData);
-}, 100);
-
-export const updateRecognizedLayout = () => {
-  if (canAutoAlign(store)) recognitionPending = true;
-  else updateScrollingLayout();
+  goToSourceImage(state, lastActiveImgIndex);
 };
 
-export const commitPageData = (state: State) => {
-  if (!canAutoAlign(state)) return;
-  const matched = commitSpreadAlignment(state);
-  if (matched || recognitionPending) updatePageData(state);
-};
+export const updateRecognizedLayout = () => setNeedsResizeLayout(true);
 
-export const goToSourceImage = (state: State, index: number, apply = true) => {
-  if (apply) commitPageData(state);
+createEffectOn(
+  [
+    spreadEvidenceVersion,
+    needsResizeLayout,
+    () => canAutoAlign(store),
+    () => store.option.dir,
+    () => store.isTurnAnimating || store.isDragMode,
+  ],
+  ([, needsResize, autoAlign, , inMotion]) => {
+    if (inMotion || (!needsResize && !autoAlign)) return;
+    setState((state) => {
+      const matched = autoAlign && commitSpreadAlignment(state);
+      if (matched || needsResize) updatePageData(state);
+    });
+  },
+);
+
+export const goToSourceImage = (state: State, index: number) => {
   const pageIndex = state.pageList.findIndex((page) => page.includes(index));
   if (pageIndex !== -1) state.activePageIndex = pageIndex;
 };
 
-/** Go to the same source image even if the target spread changes on this turn. */
 export const goToPage = (pageIndex: number) =>
   setState((state) => {
-    const index = state.pageList[pageIndex]?.find((i) => i !== -1);
-    if (index !== undefined) goToSourceImage(state, index);
+    if (state.pageList[pageIndex]) state.activePageIndex = pageIndex;
   });
 
 export const isCurrentSplitSpread = () => {
@@ -131,6 +137,7 @@ createEffectOn(
     isOnePageMode,
     () => store.option.dir,
     () => store.option.scrollMode.enabled,
+    () => store.option.autoSpreadAlignment,
   ],
   () => setState(updatePageData),
 );

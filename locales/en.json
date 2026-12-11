@@ -167,6 +167,7 @@
       "dir_rtl": "RTL (Japanese manga)",
       "disable_auto_enlarge": "Disable image auto-enlarge",
       "first_page_fill": "Enable first page fill by default",
+      "auto_spread_alignment": "Automatically align double pages",
       "full_width": "Viewport width",
       "img_filter": "Image filter",
       "img_filter_brightness": "Brightness",

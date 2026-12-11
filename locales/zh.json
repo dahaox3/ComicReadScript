@@ -167,6 +167,7 @@
       "dir_rtl": "从右到左（日漫）",
       "disable_auto_enlarge": "禁止图片自动放大",
       "first_page_fill": "默认启用首页填充",
+      "auto_spread_alignment": "自动双页对齐",
       "full_width": "视窗宽度",
       "img_filter": "图片滤镜",
       "img_filter_brightness": "亮度",
