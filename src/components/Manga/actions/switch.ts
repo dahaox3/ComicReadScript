@@ -29,7 +29,7 @@ export const switchScrollMode = () => {
     state.page.offset.x.px = 0;
     state.page.offset.y.px = 0;
   });
-  jumpToImg(index);
+  jumpToImg(index, false);
 };
 
 /** 切换单双页模式 */
@@ -50,7 +50,7 @@ export const switchOnePageMode = () => {
           : newPageNum;
     }
   });
-  jumpToImg(index);
+  jumpToImg(index, false);
 };
 
 /** 切换阅读方向 */

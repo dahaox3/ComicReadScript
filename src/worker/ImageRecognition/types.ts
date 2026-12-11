@@ -1,8 +1,4 @@
-import {
-  type ComicImg,
-  type State,
-  type updatePageData,
-} from 'components/Manga';
+import { type ComicImg, type State } from 'components/Manga';
 
 export { type BlankMargin } from 'components/Manga';
 
@@ -43,5 +39,5 @@ export type MainFn = {
     val: ComicImg[K];
     version: number;
   }) => void;
-  updatePageData: typeof updatePageData.throttle;
+  updatePageData: () => void;
 };

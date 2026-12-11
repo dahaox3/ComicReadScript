@@ -18,7 +18,6 @@ import {
   focus,
   getImgDisplaySize,
   getImgType,
-  jumpToImg,
   resetImgState,
   scrollTo,
   scrollViewImg,
@@ -28,6 +27,11 @@ import {
   updateShowRange,
   watchDomSize,
 } from '../actions';
+import { goToSourceImage } from '../actions/pageData';
+import {
+  beginSpreadChapter,
+  watchSpreadAlignment,
+} from '../actions/spreadAlignment';
 import { playAnimation, stopPropagation } from '../helper';
 import classes from '../index.module.css';
 import { type State, refs, setState, store } from '../store';
@@ -35,6 +39,9 @@ import { type ComicImg } from '../store/image';
 import { type Option, defaultOption } from '../store/option';
 
 export const useInit = (props: MangaProps) => {
+  let lastImgList: MangaProps['imgList'] | undefined;
+  watchSpreadAlignment(() => props.show !== false);
+
   watchDomSize('rootSize', refs.root);
 
   const updateOption = (state: State) => {
@@ -68,7 +75,11 @@ export const useInit = (props: MangaProps) => {
         updateOption(state);
       },
       fillEffect(state) {
-        state.fillEffect = props.fillEffect ?? { '-1': true };
+        if (lastImgList !== props.imgList) return;
+        state.fillEffect = {
+          '-1': state.option.firstPageFill,
+          ...props.fillEffect,
+        };
         updatePageData(state);
       },
 
@@ -136,6 +147,7 @@ export const useInit = (props: MangaProps) => {
 
   const handleImgList = () => {
     setState((state) => {
+      lastImgList = props.imgList;
       const newImgMap: State['imgMap'] = {};
       const newImgList: string[] = []; // 因为会有相同 url 的图片，所以不能用 Set
       for (const img of unwrap(props.imgList)) {
@@ -200,10 +212,15 @@ export const useInit = (props: MangaProps) => {
 
       /** 传入的是否是新漫画 */
       const isNew = deleteNum >= oldImgSet.size * 0.8; // 删掉8成图就算是新漫画
+      const layoutChanged = beginSpreadChapter(
+        props.alignmentChapterId,
+        newImgList,
+      );
 
       /** 是否需要更新页面 */
       const needUpdatePageData =
         needResetFillEffect ||
+        layoutChanged ||
         state.imgList.length !== newImgList.length ||
         deleteNum > 0;
 
@@ -214,8 +231,13 @@ export const useInit = (props: MangaProps) => {
 
       if (isNew) state.show.endPage = undefined;
 
-      if (isNew || needResetFillEffect)
-        state.fillEffect = props.fillEffect ?? { '-1': true };
+      if (isNew || needResetFillEffect) {
+        state.fillEffect = {
+          '-1': state.option.firstPageFill,
+          ...props.fillEffect,
+        };
+        if (!props.fillEffect) resetImgState(state);
+      }
 
       if (isNew || needUpdatePageData) {
         updatePageData(state);
@@ -229,7 +251,6 @@ export const useInit = (props: MangaProps) => {
       syncImgLoadState(state);
 
       if (isNew || state.pageList.length === 0) {
-        resetImgState(state);
         state.activePageIndex = 0;
         scrollTo(0);
 
@@ -240,7 +261,7 @@ export const useInit = (props: MangaProps) => {
           // 卷轴模式下同步跳转时 DOM 尚未展开，需等渲染稳定
           if (state.option.scrollMode.enabled)
             return setTimeout(scrollViewImg, 500, index);
-          jumpToImg(index);
+          goToSourceImage(state, index, false);
         }
         return;
       }
@@ -267,7 +288,7 @@ export const useInit = (props: MangaProps) => {
 
   // 处理 imgList 参数的初始化和修改
   createEffectOn(
-    createRootMemo(() => props.imgList),
+    [createRootMemo(() => props.imgList), () => props.alignmentChapterId],
     throttle(handleImgList, 500),
   );
 

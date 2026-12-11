@@ -25,6 +25,7 @@
     "page_mode_single": "单页模式",
     "scroll_mode": "卷轴模式",
     "translate_current_page": "翻译当前页",
+    "undo_split_spread": "撤销这一组自动跨页配对",
     "zoom_in": "放大",
     "zoom_out": "缩小"
   },

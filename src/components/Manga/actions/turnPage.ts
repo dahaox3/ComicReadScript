@@ -1,14 +1,33 @@
+import { isEqual } from 'helper';
+
 import { type State } from '../store';
 import { type Dir, handleEndTurnPage } from './endPage';
 import { withOptionalState } from './helper';
+import { goToSourceImage } from './pageData';
 
 /** 翻页。返回是否成功改变了当前页数 */
 export const turnPage = withOptionalState((dir: Dir, state: State) => {
   if (state.option.scrollMode.enabled) return false;
 
-  if (handleEndTurnPage(dir, state)) return false;
+  const offset = dir === 'next' ? 1 : -1;
+  const adjacent = state.pageList[state.activePageIndex + offset];
+  if (!adjacent && !state.show.endPage) {
+    const current = state.pageList[state.activePageIndex];
+    const index = current?.find((i) => i !== -1);
+    if (index !== undefined) {
+      const previousSpread = [...current];
+      goToSourceImage(state, index);
+      // A seam detected after reaching the edge can still be viewed before exiting.
+      if (!isEqual(state.pageList[state.activePageIndex], previousSpread))
+        return true;
+    }
+  }
+  if (handleEndTurnPage(dir, state) || !adjacent) return false;
 
-  state.activePageIndex += dir === 'next' ? 1 : -1;
+  const index =
+    dir === 'next' ? adjacent.find((i) => i !== -1) : adjacent.at(-1);
+  if (index === undefined) return false;
+  goToSourceImage(state, index === -1 ? adjacent[0] : index);
   return true;
 });
 

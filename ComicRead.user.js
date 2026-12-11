@@ -3,7 +3,7 @@
 // @name:en         ComicRead chaiNNer
 // @name:ru         ComicRead chaiNNer
 // @namespace       dahaox3/ComicReadScript/chainner
-// @version         12.15.0-chainner.10
+// @version         12.15.0-chainner.11
 // @description     为漫画站增加双页阅读、翻译等优化体验的增强功能。百合会（记录阅读历史、自动签到等）、百合会新站、E-Hentai（关联外站、快捷收藏、标签染色、识别广告页等）、nhentai（彻底屏蔽漫画、无限滚动）、Yurifans（自动签到）、拷贝漫画(copymanga)（显示最后阅读记录、解锁隐藏漫画）、再漫画、漫画柜(manhuagui)、动漫屋(dm5)、mangabz、komiic、無限動漫、绅士漫画(wnacg)、禁漫天堂、NoyAcg、熱辣漫畫、hanime1、E-Hentai 镜像站、hitomi、hdoujin、SchaleNetwork、nude-moon、HentaiZap、IMHentai、HentaiEra、HentaiEnvy、EAHentai、HentaiNexus、AsmHentai、3Hentai、MangaDex、welovemanga、kisslove(klz9)、Pawchive、kemono、nekohouse、Pixiv、微博、明日方舟泰拉记事社、Postimages、ニコニコ漫画、最前線、芸能ヌード、Suwayomi、LANraragi
 // @description:en  Add dual-page reading, translation and other enhancements to comic sites. E-Hentai (Associate nhentai, Quick favorite, Colorize tags, Floating tag list, etc.) | nhentai (Totally block comics, Auto page turning) | E-Hentai 镜像站 | hitomi | hdoujin | SchaleNetwork | nude-moon | HentaiZap | IMHentai | HentaiEra | HentaiEnvy | EAHentai | HentaiNexus | AsmHentai | 3Hentai | Pawchive | kemono | nekohouse | MangaDex | welovemanga | kisslove(klz9)
 // @description:ru  Добавляет расширенные функции для удобства на сайт, такие как двухстраничный режим и перевод.
@@ -3285,9 +3285,9 @@ var __toESM = (mod, isNodeMode, target) => (target = mod != null ? __create(__ge
 let solid_js_web = require("solid-js/web");
 let helper = require("helper");
 let solid_js = require("solid-js");
+let request = require("request");
 let solid_js_store = require("solid-js/store");
 let components_Toast = require("components/Toast");
-let request = require("request");
 let comlink = require("comlink");
 comlink = __toESM(comlink, 1);
 let worker_ImageRecognition = require("worker/ImageRecognition");
@@ -3303,7 +3303,7 @@ const imgState = {
 	imgMap: {},
 	imgList: [],
 	pageList: [],
-	fillEffect: { "-1": true },
+	fillEffect: { "-1": false },
 	showRange: [0, 0],
 	renderRange: [0, 0],
 	loadingRange: [0, 0],
@@ -3433,7 +3433,7 @@ const _defaultOption = {
 		area: "left_right",
 		shrinkMenu: false
 	},
-	firstPageFill: true,
+	firstPageFill: false,
 	disableZoom: false,
 	darkMode: void 0,
 	swapPageTurnKey: false,
@@ -3613,21 +3613,24 @@ const isWideImg = (img) => {
 	}
 };
 /** 根据填充页设置双页排列单页图片 */
-const arrangeImg = (pageList, fill) => {
+const arrangeImg = (pageList, fill, spreads) => {
 	if (pageList.length === 0) return [];
 	const newPageList = [];
-	let imgCache = fill ? [-1] : [];
-	for (const i of pageList) {
-		imgCache.push(i);
-		if (imgCache.length === 2) {
-			newPageList.push(imgCache);
-			imgCache = [];
+	let waiting = fill ? -1 : void 0;
+	for (let position = 0; position < pageList.length; position += 1) {
+		const index = pageList[position];
+		if (spreads.has(index) && pageList[position + 1] === index + 1) {
+			if (waiting !== void 0 && waiting !== -1) newPageList.push([waiting, -1]);
+			newPageList.push([index, index + 1]);
+			waiting = void 0;
+			position += 1;
+		} else if (waiting === void 0) waiting = index;
+		else {
+			newPageList.push([waiting, index]);
+			waiting = void 0;
 		}
 	}
-	if (imgCache.length === 1 && imgCache[0] !== -1) {
-		imgCache.push(-1);
-		newPageList.push(imgCache);
-	}
+	if (waiting !== void 0 && waiting !== -1) newPageList.push([waiting, -1]);
 	return newPageList;
 };
 /** 计算指定图片流中的左右页位置正确的页数 */
@@ -3641,11 +3644,11 @@ const computeAccuracy = (imgList, pageList) => {
 	return accuracy;
 };
 /** 自动切换填充页设置到左右页正确率更高的情况 */
-const arrangePage = (pageList, { imgList, fillEffect, nowFillIndex, switchFill }) => {
+const arrangePage = (pageList, { imgList, fillEffect, nowFillIndex, switchFill, spreads }) => {
 	const fill = Boolean(fillEffect[nowFillIndex]);
-	const newPageList = arrangeImg(pageList, fill);
-	if (!switchFill || typeof fillEffect[nowFillIndex] === "number") return newPageList;
-	const anotherPageList = arrangeImg(pageList, !fill);
+	const newPageList = arrangeImg(pageList, fill, spreads);
+	if (!switchFill || typeof fillEffect[nowFillIndex] === "number" || pageList.some((index) => spreads.has(index))) return newPageList;
+	const anotherPageList = arrangeImg(pageList, !fill, spreads);
 	const anotherAccuracy = computeAccuracy(imgList, anotherPageList);
 	if (anotherAccuracy === 0) return newPageList;
 	if (anotherAccuracy <= computeAccuracy(imgList, newPageList)) return newPageList;
@@ -3654,12 +3657,13 @@ const arrangePage = (pageList, { imgList, fillEffect, nowFillIndex, switchFill }
 	return anotherPageList;
 };
 /** 根据图片比例和填充页设置对漫画图片进行排列 */
-const handleComicData = (imgList, fillEffect, switchFill) => {
+const handleComicData = (imgList, fillEffect, { switchFill, spreads = /* @__PURE__ */ new Set(), conservative } = {}) => {
 	const context = {
 		imgList,
 		fillEffect,
 		nowFillIndex: -1,
-		switchFill
+		switchFill,
+		spreads
 	};
 	const pageList = [];
 	const cacheList = [];
@@ -3670,10 +3674,7 @@ const handleComicData = (imgList, fillEffect, switchFill) => {
 			if (Reflect.has(fillEffect, i)) Reflect.deleteProperty(fillEffect, i);
 			continue;
 		}
-		if (typeof fillEffect[context.nowFillIndex] === "boolean" && i < imgList.length - 2 && (cacheList.length + (fillEffect[context.nowFillIndex] ? 1 : 0)) % 2 === 1) {
-			fillEffect[context.nowFillIndex] = !fillEffect[context.nowFillIndex];
-			return handleComicData(imgList, fillEffect, switchFill);
-		}
+		if (typeof fillEffect[context.nowFillIndex] === "boolean" && i < imgList.length - 2 && !cacheList.some((index) => spreads.has(index)) && (!conservative || img.width !== void 0 && img.height !== void 0 && img.width / img.height >= 1.15) && (cacheList.length + (fillEffect[context.nowFillIndex] ? 1 : 0)) % 2 === 1) fillEffect[context.nowFillIndex] = !fillEffect[context.nowFillIndex];
 		pageList.push(...arrangePage(cacheList, context), [i]);
 		cacheList.length = 0;
 		if (fillEffect[i] === void 0) fillEffect[i] = false;
@@ -3911,12 +3912,452 @@ const abreastContentWidth = helper.createRootMemo(() => abreastArea().columns.le
 /** 并排卷轴模式下的最大滚动距离 */
 const abreastScrollWidth = helper.createRootMemo(() => abreastContentWidth() - store.rootSize.width);
 //#endregion
+//#region src/components/Manga/spreadMatch.ts
+const measure = (a, b, shift) => {
+	let sumA = 0;
+	let sumB = 0;
+	let sqA = 0;
+	let sqB = 0;
+	let cross = 0;
+	let delta = 0;
+	let gSqA = 0;
+	let gSqB = 0;
+	let gCross = 0;
+	let matchingChanges = 0;
+	let bands = 0;
+	let count = 0;
+	for (let i = 8; i < a.length - 8; i += 1) {
+		const j = i + shift;
+		const x = a[i];
+		const y = b[j];
+		const dx = a[i + 2] - a[i - 2];
+		const dy = b[j + 2] - b[j - 2];
+		sumA += x;
+		sumB += y;
+		sqA += x * x;
+		sqB += y * y;
+		cross += x * y;
+		delta += Math.abs(x - y);
+		gSqA += dx * dx;
+		gSqB += dy * dy;
+		gCross += dx * dy;
+		if (Math.min(Math.abs(dx), Math.abs(dy)) >= 16 && dx * dy > 0) {
+			matchingChanges += 1;
+			bands |= 1 << Math.floor(i * 4 / a.length);
+		}
+		count += 1;
+	}
+	const varianceA = sqA - sumA * sumA / count;
+	const varianceB = sqB - sumB * sumB / count;
+	const bandCount = [
+		1,
+		2,
+		4,
+		8
+	].filter((bit) => bands & bit).length;
+	if (Math.min(varianceA, varianceB) < 784 * count || matchingChanges < 22 || bandCount < 3) return 0;
+	const luma = (cross - sumA * sumB / count) / Math.sqrt(varianceA * varianceB);
+	const gradient = gCross / Math.sqrt(gSqA * gSqB);
+	const error = delta / count;
+	if (luma < .93 || gradient < .79 || error > 28) return 0;
+	return luma * .45 + gradient * .45 + (1 - error / 128) * .1;
+};
+const matchEdges = (a, b) => {
+	let score = 0;
+	for (let shift = -2; shift <= 2; shift += 1) {
+		const outer = measure(a.outer, b.outer, shift);
+		if (outer === 0) continue;
+		const inner = measure(a.inner, b.inner, shift);
+		if (inner === 0) continue;
+		score = Math.max(score, (outer + inner) / 2 - Math.abs(shift) * .008);
+	}
+	return score;
+};
+const spreadScore = (a, b, dir) => {
+	if (Math.min(a.height, b.height) / Math.max(a.height, b.height) < .93 || Math.abs(a.width / a.height - b.width / b.height) > .055) return 0;
+	const forward = matchEdges(dir === "rtl" ? a.left : a.right, dir === "rtl" ? b.right : b.left);
+	if (forward < .9) return 0;
+	return forward - matchEdges(dir === "rtl" ? a.right : a.left, dir === "rtl" ? b.left : b.right) >= .05 ? forward : 0;
+};
+/** Overlapping seams need a clear winner. A page can only belong to one spread. */
+const confidentSpreads = (scores, fixed) => {
+	const starts = /* @__PURE__ */ new Set();
+	for (const [index, score] of scores) {
+		if (fixed.has(index) || fixed.has(index - 1) || fixed.has(index + 1) || score - Math.max(scores.get(index - 1) ?? 0, scores.get(index + 1) ?? 0) < .05) continue;
+		starts.add(index);
+	}
+	return starts;
+};
+//#endregion
+//#region src/components/Manga/actions/imageLoad/state.ts
+const originalBytes = /* @__PURE__ */ new WeakMap();
+const rememberOriginalBytes = (img, url, blob) => {
+	originalBytes.set(solid_js_store.unwrap(img), {
+		url,
+		blob
+	});
+};
+const getOriginalBytes = (img) => {
+	const original = originalBytes.get(solid_js_store.unwrap(img));
+	return original?.url === img.blobUrl ? original?.blob : void 0;
+};
+const forgetOriginalBytes = (img) => {
+	originalBytes.delete(solid_js_store.unwrap(img));
+};
+/** 图片加载管理器的持久状态 */
+const loadState = {
+	/** 图片上次加载出错的时间，用于退避重试 */
+	imgErrorMap: /* @__PURE__ */ new Map(),
+	/** 尚未加载完成（包含出错）且有 src 的图片 url 集合 */
+	unloadedUrlSet: /* @__PURE__ */ new Set(),
+	/** 当前没有 src 的图片数量 */
+	waitUrlImgNum: 0,
+	/** 当前 loadType === 'loading' 的图片 url 集合 */
+	loadingUrlSet: new helper.ReactiveSet(),
+	/** 正在下载到 Blob 的原图 */
+	abortMap: /* @__PURE__ */ new Map()
+};
+const setLoadingUrlSet = (urls) => {
+	const current = loadState.loadingUrlSet;
+	if (current.size === urls.size && [...urls].every((url) => current.has(url))) return;
+	solid_js.batch(() => {
+		current.clear();
+		for (const url of urls) current.add(url);
+	});
+};
+/** 在 \`store.imgList\` 或 \`store.imgMap\` 被修改后，进行完整的状态更新 */
+const syncImgLoadState = (state) => {
+	loadState.unloadedUrlSet.clear();
+	let waitNum = 0;
+	const nextLoading = /* @__PURE__ */ new Set();
+	for (const url of state.imgList) {
+		const img = state.imgMap[url];
+		if (!img) continue;
+		if (img.src) {
+			if (img.loadType !== "loaded") loadState.unloadedUrlSet.add(url);
+		} else waitNum += 1;
+		if (img.loadType === "loading") nextLoading.add(url);
+	}
+	loadState.waitUrlImgNum = waitNum;
+	setLoadingUrlSet(nextLoading);
+};
+//#endregion
+//#region src/components/Manga/actions/spreadAlignment.ts
+const newLayout = () => ({
+	pairs: [],
+	wide: {}
+});
+const [savedLayout, setSavedLayout] = solid_js.createSignal(newLayout());
+let chapterKey = "";
+let chapterUrls = [];
+let chapterSources = [];
+let download;
+let sampling = false;
+let lastCandidateCheck = "";
+let sampleVersion = 0;
+const sources = /* @__PURE__ */ new Map();
+const queued = /* @__PURE__ */ new Map();
+const seamScores = {
+	rtl: /* @__PURE__ */ new Map(),
+	ltr: /* @__PURE__ */ new Map()
+};
+const scoreSeam = (index) => {
+	const first = chapterUrls[index];
+	const second = chapterUrls[index + 1];
+	const a = sources.get(first);
+	const b = sources.get(second);
+	if (first === second || !a || !b) return;
+	for (const dir of ["rtl", "ltr"]) {
+		const score = spreadScore(a, b, dir);
+		if (score > 0) seamScores[dir].set(index, score);
+	}
+};
+const sourceIdentity = (src) => {
+	if (!src) return "";
+	try {
+		const url = new URL(src, document.baseURI);
+		if (url.protocol !== "http:" && url.protocol !== "https:") return src;
+		url.hash = "";
+		const signedKeys = [...url.searchParams.keys()].filter((name) => /^(?:x-amz-|x-goog-)/iu.test(name));
+		for (const name of signedKeys) url.searchParams.delete(name);
+		return url.href;
+	} catch {
+		return src;
+	}
+};
+const canAutoAlign = (state) => !state.option.scrollMode.enabled && !state.isMobile && state.imgList.length > 1 && pageNum() === 2;
+const beginSpreadChapter = (id, urls) => {
+	if (id === void 0) id = JSON.stringify([
+		location.pathname,
+		location.search,
+		location.hash,
+		sourceIdentity(urls[0] ?? "")
+	]);
+	const key = \`ComicRead.spreadAlignment.v1.\${id}\`;
+	if (key === chapterKey && urls.length === chapterUrls.length && urls.every((url, index) => url === chapterUrls[index])) return false;
+	if (key === chapterKey) {
+		const remaining = new Set(urls);
+		for (const url of sources.keys()) if (!remaining.has(url)) sources.delete(url);
+	} else {
+		sources.clear();
+		let restored = newLayout();
+		try {
+			const saved = JSON.parse(localStorage.getItem(key) ?? "null");
+			if (saved && Array.isArray(saved.pairs) && saved.wide) restored = saved;
+		} catch {}
+		setSavedLayout(restored);
+	}
+	chapterKey = key;
+	chapterUrls = [...urls];
+	chapterSources = urls.map(sourceIdentity);
+	seamScores.rtl.clear();
+	seamScores.ltr.clear();
+	for (let index = 0; index < urls.length - 1; index += 1) scoreSeam(index);
+	queued.clear();
+	download?.abort();
+	lastCandidateCheck = "";
+	return true;
+};
+const saveLayout = (data) => {
+	setSavedLayout(data);
+	try {
+		localStorage.setItem(chapterKey, JSON.stringify(data));
+	} catch {}
+};
+const chapterPairs = (dir) => savedLayout().pairs.filter(({ index, first, second, dir: savedDir }) => savedDir === dir && first === chapterSources[index] && second === chapterSources[index + 1]);
+const alignedSpreads = (dir) => new Set(chapterPairs(dir).filter(({ rejected }) => !rejected).map(({ index }) => index));
+const rejectSpread = (index, dir) => {
+	const pair = chapterPairs(dir).find((match) => match.index === index && !match.rejected);
+	if (!pair) return false;
+	const data = savedLayout();
+	const pairs = [...data.pairs];
+	pairs[pairs.indexOf(pair)] = {
+		...pair,
+		rejected: true
+	};
+	saveLayout({
+		...data,
+		pairs
+	});
+	return true;
+};
+const savedWidePage = (index) => {
+	const page = savedLayout().wide[index];
+	if (page?.src === chapterSources[index]) return page;
+};
+const rememberWidePages = (state, pageList) => {
+	const data = savedLayout();
+	const wide = { ...data.wide };
+	let changed = false;
+	for (const [index] of pageList) {
+		const img = state.imgMap[state.imgList[index]];
+		const src = chapterSources[index];
+		if (!src || wide[index]?.src === src || img?.type !== "wide" && img?.type !== "long" || !img.width || !img.height) continue;
+		wide[index] = {
+			src,
+			width: img.width,
+			height: img.height
+		};
+		changed = true;
+	}
+	if (changed) saveLayout({
+		...data,
+		wide
+	});
+};
+const commitSpreadMatches = (state) => {
+	const { dir } = state.option;
+	const check = String(sampleVersion) + dir;
+	if (check === lastCandidateCheck) return false;
+	lastCandidateCheck = check;
+	const fixed = /* @__PURE__ */ new Set();
+	const rejected = /* @__PURE__ */ new Set();
+	for (const match of chapterPairs(dir)) (match.rejected ? rejected : fixed).add(match.index);
+	const scores = new Map(seamScores[dir]);
+	for (const index of rejected) scores.delete(index);
+	const starts = confidentSpreads(scores, fixed);
+	const added = [];
+	for (const index of starts) {
+		const first = chapterUrls[index];
+		const second = chapterUrls[index + 1];
+		const score = scores.get(index);
+		const a = sources.get(first);
+		const b = sources.get(second);
+		if (chapterUrls.slice(Math.max(0, index - 3), index + 5).some((url) => {
+			if (url === first || url === second) return false;
+			const other = sources.get(url);
+			return other && Math.max(spreadScore(a, other, dir), spreadScore(other, b, dir)) > score - .05;
+		})) continue;
+		added.push({
+			index,
+			first: chapterSources[index],
+			second: chapterSources[index + 1],
+			dir,
+			rejected: false
+		});
+	}
+	if (added.length === 0) return false;
+	const data = savedLayout();
+	saveLayout({
+		...data,
+		pairs: [...data.pairs, ...added]
+	});
+	return true;
+};
+const sampleEdges = (image, width, height) => {
+	if (width < 64 || height < 128 || width / height > .88) return null;
+	const canvas = document.createElement("canvas");
+	canvas.width = 4;
+	canvas.height = 192;
+	const ctx = canvas.getContext("2d", { willReadFrequently: true });
+	if (!ctx) return null;
+	const depth = Math.max(1, Math.round(width * .0015));
+	ctx.imageSmoothingQuality = "high";
+	ctx.fillStyle = "#fff";
+	ctx.fillRect(0, 0, 4, 192);
+	ctx.drawImage(image, 0, 0, 2 * depth, height, 0, 0, 2, 192);
+	ctx.drawImage(image, width - 2 * depth, 0, 2 * depth, height, 2, 0, 2, 192);
+	const { data } = ctx.getImageData(0, 0, 4, 192);
+	const columns = Array.from({ length: 4 }, () => /* @__PURE__ */ new Uint8Array(192));
+	for (const [col, column] of columns.entries()) {
+		const at = (row) => {
+			const i = (row * 4 + col) * 4;
+			return 54 * data[i] + 183 * data[i + 1] + 19 * data[i + 2] >> 8;
+		};
+		column[0] = at(0);
+		column[191] = at(191);
+		for (let row = 1; row < 191; row += 1) column[row] = at(row - 1) + 2 * at(row) + at(row + 1) >> 2;
+	}
+	return {
+		width,
+		height,
+		left: {
+			outer: columns[0],
+			inner: columns[1]
+		},
+		right: {
+			outer: columns[3],
+			inner: columns[2]
+		}
+	};
+};
+const isOriginal = (url, element, img) => {
+	const src = element.currentSrc || element.src;
+	if (img.blobUrl && src === img.blobUrl) return true;
+	try {
+		return src === new URL(url, document.baseURI).href;
+	} catch {
+		return false;
+	}
+};
+const readEdges = async (url, img, { element, signal }) => {
+	if (element?.naturalWidth && isOriginal(url, element, img)) try {
+		return sampleEdges(element, element.naturalWidth, element.naturalHeight);
+	} catch (error) {
+		if (!(error instanceof DOMException && error.name === "SecurityError")) throw error;
+	}
+	if (img.width && img.height && img.width / img.height > .88) return null;
+	const blob = getOriginalBytes(img) ?? await request.downloadImg(img.blobUrl ?? url, {
+		signal,
+		timeout: 5e3,
+		noTip: true,
+		retryFetch: false
+	});
+	if (!blob?.size || signal.aborted) return null;
+	const bitmap = await createImageBitmap(blob);
+	try {
+		return sampleEdges(bitmap, bitmap.width, bitmap.height);
+	} finally {
+		bitmap.close();
+	}
+};
+const shown = () => refsVisible && canAutoAlign(store);
+let refsVisible = false;
+const isNear = (url) => {
+	const current = activeImgIndex();
+	return getImgIndexs(url).some((index) => index >= current - 4 && index <= current + 10);
+};
+const sampleNext = () => {
+	if (sampling || queued.size === 0) return;
+	sampling = true;
+	helper.requestIdleCallback(async () => {
+		try {
+			if (!shown()) {
+				queued.clear();
+				return;
+			}
+			const [url, original] = queued.entries().next().value ?? [];
+			if (!url) return;
+			queued.delete(url);
+			const img = store.imgMap[url];
+			if (!img || sources.has(url) || !isNear(url)) return;
+			const controller = new AbortController();
+			download = controller;
+			const edges = await readEdges(url, img, {
+				element: original ?? getImgEle(url, true),
+				signal: controller.signal
+			}).catch(() => null);
+			if (controller.signal.aborted || store.imgMap[url] !== img) return;
+			sources.set(url, edges);
+			if (edges) {
+				sampleVersion += 1;
+				for (const index of getImgIndexs(url)) {
+					scoreSeam(index - 1);
+					scoreSeam(index);
+				}
+			}
+		} finally {
+			download = void 0;
+			sampling = false;
+			sampleNext();
+		}
+	}, 150);
+};
+const observeOriginalPage = (url, element) => {
+	if (!shown() || sources.has(url) || !isNear(url)) return;
+	if (element || !queued.has(url)) queued.set(url, element);
+	sampleNext();
+};
+const watchSpreadAlignment = (isVisible) => {
+	helper.createEffectOn([
+		isVisible,
+		activeImgIndex,
+		() => store.imgList,
+		() => canAutoAlign(store)
+	], ([visible, current]) => {
+		refsVisible = visible;
+		if (!shown()) {
+			queued.clear();
+			download?.abort();
+			return;
+		}
+		for (const url of store.imgList.slice(Math.max(0, current - 4), current + 11)) if (store.imgMap[url]?.loadType === "loaded") observeOriginalPage(url);
+	});
+};
+//#endregion
 //#region src/components/Manga/actions/pageData.ts
+let recognitionPending = false;
 /** 重新计算图片排列 */
 const updatePageData = (state) => {
-	const lastActiveImgIndex = activeImgIndex();
-	let newPageList = [];
-	newPageList = isOnePageMode() ? state.imgList.map((_, i) => [i]) : handleComicData(state.imgList.map((url) => state.imgMap[url]), state.fillEffect, state.option.imgRecognition.pageFill);
+	const lastActiveImgIndex = state.pageList[state.activePageIndex]?.find((index) => index !== -1) ?? activeImgIndex();
+	recognitionPending = false;
+	const autoAlign = canAutoAlign(state);
+	const newPageList = isOnePageMode() ? state.imgList.map((_, i) => [i]) : handleComicData(state.imgList.map((url, index) => {
+		const img = state.imgMap[url];
+		const known = autoAlign && img.type === void 0 && savedWidePage(index);
+		if (!known) return img;
+		return {
+			...img,
+			width: known.width,
+			height: known.height,
+			type: "wide"
+		};
+	}), state.fillEffect, {
+		switchFill: !autoAlign && state.option.imgRecognition.pageFill,
+		spreads: autoAlign ? alignedSpreads(state.option.dir) : void 0,
+		conservative: autoAlign
+	});
+	if (autoAlign) rememberWidePages(state, newPageList);
 	if (helper.isEqual(state.pageList, newPageList)) return;
 	state.pageList = newPageList;
 	if (lastActiveImgIndex !== activeImgIndex()) {
@@ -3924,7 +4365,36 @@ const updatePageData = (state) => {
 		if (newActivePageIndex !== -1) state.activePageIndex = newActivePageIndex;
 	}
 };
-updatePageData.throttle = helper.throttle(() => setState(updatePageData), 100);
+const updateScrollingLayout = helper.throttle(() => {
+	if (!canAutoAlign(store)) setState(updatePageData);
+}, 100);
+const updateRecognizedLayout = () => {
+	if (canAutoAlign(store)) recognitionPending = true;
+	else updateScrollingLayout();
+};
+const commitPageData = (state) => {
+	if (!canAutoAlign(state)) return;
+	if (commitSpreadMatches(state) || recognitionPending) updatePageData(state);
+};
+const goToSourceImage = (state, index, apply = true) => {
+	if (apply) commitPageData(state);
+	const pageIndex = state.pageList.findIndex((page) => page.includes(index));
+	if (pageIndex !== -1) state.activePageIndex = pageIndex;
+};
+/** Go to the same source image even if the target spread changes on this turn. */
+const goToPage = (pageIndex) => setState((state) => {
+	const index = state.pageList[pageIndex]?.find((i) => i !== -1);
+	if (index !== void 0) goToSourceImage(state, index);
+});
+const isCurrentSplitSpread = () => {
+	const [first, second] = store.pageList[store.activePageIndex] ?? [];
+	return first !== void 0 && second === first + 1 && canAutoAlign(store) && alignedSpreads(store.option.dir).has(first);
+};
+const undoSplitSpread = () => setState((state) => {
+	if (!isCurrentSplitSpread()) return;
+	const [start] = state.pageList[state.activePageIndex];
+	if (rejectSpread(start, state.option.dir)) updatePageData(state);
+});
 /**
 * 将处理图片的相关变量恢复到初始状态
 *
@@ -3935,12 +4405,17 @@ updatePageData.throttle = helper.throttle(() => setState(updatePageData), 100);
 */
 const resetImgState = (state) => {
 	if (state.imgList.length === 0) {
-		state.fillEffect = { "-1": true };
+		state.fillEffect = { "-1": state.option.firstPageFill };
 		return;
 	}
 	if (typeof state.fillEffect["-1"] === "boolean") state.fillEffect["-1"] = state.option.firstPageFill && state.imgList.length > 3;
 };
-helper.createEffectOn([pageNum, isOnePageMode], () => setState(updatePageData));
+helper.createEffectOn([
+	pageNum,
+	isOnePageMode,
+	() => store.option.dir,
+	() => store.option.scrollMode.enabled
+], () => setState(updatePageData));
 //#endregion
 //#region src/components/Manga/actions/memo/observer.ts
 /** 记录每张图片所在的页面 */
@@ -4119,59 +4594,6 @@ const handleEndTurnPage = withOptionalState((dir, state) => {
 	}
 	return false;
 });
-//#endregion
-//#region src/components/Manga/actions/imageLoad/state.ts
-const originalBytes = /* @__PURE__ */ new WeakMap();
-const rememberOriginalBytes = (img, url, blob) => {
-	originalBytes.set(solid_js_store.unwrap(img), {
-		url,
-		blob
-	});
-};
-const getOriginalBytes = (img) => {
-	const original = originalBytes.get(solid_js_store.unwrap(img));
-	return original?.url === img.blobUrl ? original?.blob : void 0;
-};
-const forgetOriginalBytes = (img) => {
-	originalBytes.delete(solid_js_store.unwrap(img));
-};
-/** 图片加载管理器的持久状态 */
-const loadState = {
-	/** 图片上次加载出错的时间，用于退避重试 */
-	imgErrorMap: /* @__PURE__ */ new Map(),
-	/** 尚未加载完成（包含出错）且有 src 的图片 url 集合 */
-	unloadedUrlSet: /* @__PURE__ */ new Set(),
-	/** 当前没有 src 的图片数量 */
-	waitUrlImgNum: 0,
-	/** 当前 loadType === 'loading' 的图片 url 集合 */
-	loadingUrlSet: new helper.ReactiveSet(),
-	/** 正在下载到 Blob 的原图 */
-	abortMap: /* @__PURE__ */ new Map()
-};
-const setLoadingUrlSet = (urls) => {
-	const current = loadState.loadingUrlSet;
-	if (current.size === urls.size && [...urls].every((url) => current.has(url))) return;
-	solid_js.batch(() => {
-		current.clear();
-		for (const url of urls) current.add(url);
-	});
-};
-/** 在 \`store.imgList\` 或 \`store.imgMap\` 被修改后，进行完整的状态更新 */
-const syncImgLoadState = (state) => {
-	loadState.unloadedUrlSet.clear();
-	let waitNum = 0;
-	const nextLoading = /* @__PURE__ */ new Set();
-	for (const url of state.imgList) {
-		const img = state.imgMap[url];
-		if (!img) continue;
-		if (img.src) {
-			if (img.loadType !== "loaded") loadState.unloadedUrlSet.add(url);
-		} else waitNum += 1;
-		if (img.loadType === "loading") nextLoading.add(url);
-	}
-	loadState.waitUrlImgNum = waitNum;
-	setLoadingUrlSet(nextLoading);
-};
 //#endregion
 //#region src/components/Manga/actions/chainner/client.ts
 const privateIPv4 = (hostname) => /^(?:10\\.\\d+|172\\.(?:1[6-9]|2\\d|3[01])|192\\.168)\\.\\d+\\.\\d+$/u.test(hostname);
@@ -4869,7 +5291,7 @@ const updateImgType = (state, draftImg) => {
 	const { type } = draftImg;
 	if (!draftImg.width || !draftImg.height) return false;
 	draftImg.type = getImgType(draftImg);
-	if (isWideType(type) !== isWideType(draftImg.type)) updatePageData.throttle();
+	if (isWideType(type) !== isWideType(draftImg.type)) updateRecognizedLayout();
 	return (type ?? state.defaultImgType) !== draftImg.type;
 };
 /** 是否自动开启过卷轴模式 */
@@ -4886,7 +5308,7 @@ helper.createRootEffect((prevIsWide) => {
 			autoScrollMode = true;
 			return;
 		}
-		if (isWide !== prevIsWide) updatePageData(state);
+		if (isWide !== prevIsWide) updateRecognizedLayout();
 	});
 	return isWide;
 }, false);
@@ -5249,7 +5671,7 @@ const handleImgRecognition = async (url, imgEle) => {
 const initWorker$1 = helper.once(() => {
 	const mainFn = {
 		log: helper.log,
-		updatePageData: helper.throttle(() => setState(updatePageData), 1e3),
+		updatePageData: helper.throttle(updateRecognizedLayout, 1e3),
 		setImg: ({ url, key, val, version }) => {
 			if (!Reflect.has(store.imgMap, url)) return;
 			if (version !== recognitionVersion) return;
@@ -5723,10 +6145,10 @@ const classes$2 = {
 };
 //#endregion
 //#region src/components/Manga/components/SettingsItem.tsx
-var _tmpl$$48 = /*#__PURE__*/ solid_js_web.template(\`<div><div> <!> \`);
+var _tmpl$$49 = /*#__PURE__*/ solid_js_web.template(\`<div><div> <!> \`);
 /** 设置菜单项 */
 const SettingsItem = (props) => (() => {
-	var _el$ = _tmpl$$48(), _el$2 = _el$.firstChild, _el$5 = _el$2.firstChild.nextSibling;
+	var _el$ = _tmpl$$49(), _el$2 = _el$.firstChild, _el$5 = _el$2.firstChild.nextSibling;
 	_el$5.nextSibling;
 	solid_js_web.insert(_el$2, () => props.name, _el$5);
 	solid_js_web.insert(_el$, () => props.children, null);
@@ -5752,7 +6174,7 @@ const SettingsItem = (props) => (() => {
 })();
 //#endregion
 //#region src/components/Manga/components/SettingsItemSelect.tsx
-var _tmpl$$47 = /*#__PURE__*/ solid_js_web.template(\`<select>\`);
+var _tmpl$$48 = /*#__PURE__*/ solid_js_web.template(\`<select>\`);
 var _tmpl$2$10 = /*#__PURE__*/ solid_js_web.template(\`<option>\`);
 /** 选择器式菜单项 */
 const SettingsItemSelect = (props) => {
@@ -5771,7 +6193,7 @@ const SettingsItemSelect = (props) => {
 			return props.classList;
 		},
 		get children() {
-			var _el$ = _tmpl$$47();
+			var _el$ = _tmpl$$48();
 			solid_js_web.addEventListener(_el$, "click", () => props.onClick?.());
 			_el$.addEventListener("change", (e) => props.onChange(e.target.value));
 			var _ref$ = ref;
@@ -5794,12 +6216,12 @@ const SettingsItemSelect = (props) => {
 };
 //#endregion
 //#region src/components/Manga/actions/translation/translator/Cotrans/settings.tsx
-var _tmpl$$46 = /*#__PURE__*/ solid_js_web.template(\`<blockquote>\`);
+var _tmpl$$47 = /*#__PURE__*/ solid_js_web.template(\`<blockquote>\`);
 const bindOption$3 = (...args) => bindOption("translation", "cotrans", ...args);
 /** Cotrans 设置组件 */
 const cotransSettings = () => [
 	(() => {
-		var _el$ = _tmpl$$46();
+		var _el$ = _tmpl$$47();
 		solid_js_web.effect(() => _el$.innerHTML = helper.t("setting.translation.cotrans_tip"));
 		return _el$;
 	})(),
@@ -5849,7 +6271,7 @@ const cotransSettings = () => [
 ];
 //#endregion
 //#region src/components/NumberInput.tsx
-var _tmpl$$45 = /*#__PURE__*/ solid_js_web.template(\`<span contenteditable data-only-number>\`);
+var _tmpl$$46 = /*#__PURE__*/ solid_js_web.template(\`<span contenteditable data-only-number>\`);
 /** 数值输入框 */
 const NumberInput = (props) => {
 	const handleInput = (e) => {
@@ -5866,7 +6288,7 @@ const NumberInput = (props) => {
 		}
 	};
 	return [(() => {
-		var _el$ = _tmpl$$45();
+		var _el$ = _tmpl$$46();
 		_el$.addEventListener("blur", (e) => {
 			try {
 				props.onChange(Number(e.currentTarget.textContent) || 0);
@@ -5889,7 +6311,7 @@ const NumberInput = (props) => {
 };
 //#endregion
 //#region src/components/Manga/components/SettingsItemNumber.tsx
-var _tmpl$$44 = /*#__PURE__*/ solid_js_web.template(\`<div>\`);
+var _tmpl$$45 = /*#__PURE__*/ solid_js_web.template(\`<div>\`);
 /** 数值输入框菜单项 */
 const SettingsItemNumber = (props) => solid_js_web.createComponent(SettingsItem, {
 	get name() {
@@ -5902,7 +6324,7 @@ const SettingsItemNumber = (props) => solid_js_web.createComponent(SettingsItem,
 		return props.classList;
 	},
 	get children() {
-		var _el$ = _tmpl$$44();
+		var _el$ = _tmpl$$45();
 		solid_js_web.insert(_el$, solid_js_web.createComponent(NumberInput, props));
 		solid_js_web.effect((_$p) => solid_js_web.setStyleProperty(_el$, "margin-right", props.suffix ? ".3em" : ".6em"));
 		return _el$;
@@ -5910,7 +6332,7 @@ const SettingsItemNumber = (props) => solid_js_web.createComponent(SettingsItem,
 });
 //#endregion
 //#region src/components/Manga/components/SettingsItemSwitch.tsx
-var _tmpl$$43 = /*#__PURE__*/ solid_js_web.template(\`<button type=button><div>\`);
+var _tmpl$$44 = /*#__PURE__*/ solid_js_web.template(\`<button type=button><div>\`);
 /** 开关式菜单项 */
 const SettingsItemSwitch = (props) => {
 	const handleClick = () => props.onChange(!props.value);
@@ -5928,7 +6350,7 @@ const SettingsItemSwitch = (props) => {
 			return props.disabled;
 		},
 		get children() {
-			var _el$ = _tmpl$$43(), _el$2 = _el$.firstChild;
+			var _el$ = _tmpl$$44(), _el$2 = _el$.firstChild;
 			solid_js_web.addEventListener(_el$, "click", handleClick);
 			solid_js_web.effect((_p$) => {
 				var _v$ = classes$2.SettingsItemSwitch, _v$2 = props.value, _v$3 = classes$2.SettingsItemSwitchRound;
@@ -5950,7 +6372,7 @@ const SettingsItemSwitch = (props) => {
 /**
 * MangaImageTranslator 翻译服务设置界面
 */
-var _tmpl$$42 = /*#__PURE__*/ solid_js_web.template(\`<input type=url>\`);
+var _tmpl$$43 = /*#__PURE__*/ solid_js_web.template(\`<input type=url>\`);
 const bindOption$2 = (...args) => bindOption("translation", "mit", ...args);
 /** MangaImageTranslator 设置组件 */
 const mitSettings = () => [
@@ -6053,7 +6475,7 @@ const mitSettings = () => [
 			return store.option.translation.mit.localUrl !== void 0;
 		},
 		get children() {
-			var _el$ = _tmpl$$42();
+			var _el$ = _tmpl$$43();
 			_el$.addEventListener("change", (e) => {
 				const url = e.target.value.replace(/\\/$/u, "");
 				setOption("translation", "mit", "localUrl", url);
@@ -6187,6 +6609,7 @@ const handleImgLoaded = (url, e) => {
 		updateImgLoadType();
 		store.prop.onLoading?.(imgList(), store.imgMap[url]);
 	}
+	observeOriginalPage(url, e);
 	if (!e) return;
 	updateImgSize(url, e.naturalWidth, e.naturalHeight);
 	if (store.option.imgRecognition.enabled && e.src === img.blobUrl && isInRenderRange(url)) setTimeout(handleImgRecognition, 0, url, e);
@@ -6583,12 +7006,10 @@ const scrollViewImg = (i) => {
 	scrollTo(top);
 };
 /** 跳转到指定图片的显示位置 */
-const jumpToImg = (index) => {
+const jumpToImg = (index, applyLayout = true) => {
 	zoom(100);
 	if (store.option.scrollMode.enabled) return scrollViewImg(index);
-	const pageNum = imgPageMap()[index];
-	if (pageNum === void 0) return;
-	setState("activePageIndex", pageNum);
+	setState((state) => goToSourceImage(state, index, applyLayout));
 };
 //#endregion
 //#region src/components/Manga/actions/jumpToPage.ts
@@ -6631,7 +7052,7 @@ const switchScrollMode = () => {
 		state.page.offset.x.px = 0;
 		state.page.offset.y.px = 0;
 	});
-	jumpToImg(index);
+	jumpToImg(index, false);
 };
 /** 切换单双页模式 */
 const switchOnePageMode = () => {
@@ -6647,7 +7068,7 @@ const switchOnePageMode = () => {
 			draftOption.pageNum = state.option.autoSwitchPageMode && newPageNum === autoPageNum() ? 0 : newPageNum;
 		}
 	});
-	jumpToImg(index);
+	jumpToImg(index, false);
 };
 /** 切换阅读方向 */
 const switchDir = () => setOption("dir", store.option.dir === "rtl" ? "ltr" : "rtl");
@@ -6689,8 +7110,21 @@ const switchUpscale = () => {
 /** 翻页。返回是否成功改变了当前页数 */
 const turnPage = withOptionalState((dir, state) => {
 	if (state.option.scrollMode.enabled) return false;
-	if (handleEndTurnPage(dir, state)) return false;
-	state.activePageIndex += dir === "next" ? 1 : -1;
+	const offset = dir === "next" ? 1 : -1;
+	const adjacent = state.pageList[state.activePageIndex + offset];
+	if (!adjacent && !state.show.endPage) {
+		const current = state.pageList[state.activePageIndex];
+		const index = current?.find((i) => i !== -1);
+		if (index !== void 0) {
+			const previousSpread = [...current];
+			goToSourceImage(state, index);
+			if (!helper.isEqual(state.pageList[state.activePageIndex], previousSpread)) return true;
+		}
+	}
+	if (handleEndTurnPage(dir, state) || !adjacent) return false;
+	const index = dir === "next" ? adjacent.find((i) => i !== -1) : adjacent.at(-1);
+	if (index === void 0) return false;
+	goToSourceImage(state, index === -1 ? adjacent[0] : index);
 	return true;
 });
 /** 判断翻页方向 */
@@ -6984,8 +7418,8 @@ const handleHotkey = (hotkey, e) => {
 		case "scroll_down": return turnPageAnimation("next");
 		case "scroll_left": return turnPageAnimation(handleSwapPageTurnKey(store.option.dir === "rtl"));
 		case "scroll_right": return turnPageAnimation(handleSwapPageTurnKey(store.option.dir !== "rtl"));
-		case "jump_to_home": return setState("activePageIndex", 0);
-		case "jump_to_end": return setState("activePageIndex", Math.max(0, store.pageList.length - 1));
+		case "jump_to_home": return goToPage(0);
+		case "jump_to_end": return goToPage(store.pageList.length - 1);
 		case "jump_to_page":
 			jumpToPage();
 			return;
@@ -7532,7 +7966,7 @@ const handleScrollbarSlider = ({ type, xy, initial }, e) => {
 		let newPageIndex = Math.floor(clickTop * store.pageList.length);
 		if (newPageIndex < 0) newPageIndex = 0;
 		else if (newPageIndex >= store.pageList.length) newPageIndex = store.pageList.length - 1;
-		if (newPageIndex !== store.activePageIndex) setState("activePageIndex", newPageIndex);
+		if (newPageIndex !== store.activePageIndex) goToPage(newPageIndex);
 	}
 };
 //#endregion
@@ -7762,7 +8196,7 @@ function css$1(arg1, arg2, ...rest) {
 }
 //#endregion
 //#region src/components/Manga/components/ComicImg.tsx
-var _tmpl$$41 = /*#__PURE__*/ solid_js_web.template(\`<img draggable=false decoding=async>\`);
+var _tmpl$$42 = /*#__PURE__*/ solid_js_web.template(\`<img draggable=false decoding=async>\`);
 var _tmpl$2$9 = /*#__PURE__*/ solid_js_web.template(\`<div><picture><div>\`);
 const ComicImg = (img) => {
 	const showState = () => store.imgShowState[img.index];
@@ -7857,7 +8291,7 @@ const ComicImg = (img) => {
 					return src();
 				},
 				get children() {
-					var _el$3 = _tmpl$$41();
+					var _el$3 = _tmpl$$42();
 					_el$3.addEventListener("error", (e) => {
 						if (e.currentTarget.src === chainnerImageUrl(img)) setState("imgMap", img.src, img.translationType === "show" ? "chainnerTranslatedUrl" : "chainnerOriginalUrl", void 0);
 						else if (!handleSharedOriginalError(img.src, e.currentTarget)) handleImgError(img.src, e.currentTarget);
@@ -7933,7 +8367,7 @@ const ComicImg = (img) => {
 };
 //#endregion
 //#region src/components/Manga/components/ComicImgFlow.tsx
-var _tmpl$$40 = /*#__PURE__*/ solid_js_web.template(\`<div tabindex=-1><div tabindex=-1>\`);
+var _tmpl$$41 = /*#__PURE__*/ solid_js_web.template(\`<div tabindex=-1><div tabindex=-1>\`);
 const ComicImgFlow = () => {
 	const hiddenMouse = useHiddenMouse(() => refs.mangaFlow);
 	const handleDrag = (state, e) => {
@@ -8031,7 +8465,7 @@ const ComicImgFlow = () => {
 		return [...list].toSorted((a, b) => a - b);
 	});
 	return (() => {
-		var _el$ = _tmpl$$40(), _el$2 = _el$.firstChild;
+		var _el$ = _tmpl$$41(), _el$2 = _el$.firstChild;
 		solid_js_web.addEventListener(_el$, "scrollend", focus);
 		_el$.addEventListener("transitionend", handleTransitionEnd);
 		var _ref$ = bindRef("mangaBox");
@@ -8075,7 +8509,7 @@ const ComicImgFlow = () => {
 };
 //#endregion
 //#region src/components/Manga/components/TouchArea.tsx
-var _tmpl$$39 = /*#__PURE__*/ solid_js_web.template(\`<div>\`);
+var _tmpl$$40 = /*#__PURE__*/ solid_js_web.template(\`<div>\`);
 var _tmpl$2$8 = /*#__PURE__*/ solid_js_web.template(\`<div role=button tabindex=-1>\`);
 const areaArrayMap = {
 	left_right: [
@@ -8153,7 +8587,7 @@ const dir = helper.createRootMemo(() => {
 	return store.option.dir === "rtl" ? "ltr" : "rtl";
 });
 const TouchArea = () => (() => {
-	var _el$ = _tmpl$$39();
+	var _el$ = _tmpl$$40();
 	var _ref$ = bindRef("touchArea");
 	typeof _ref$ === "function" && solid_js_web.use(_ref$, _el$);
 	solid_js_web.insert(_el$, solid_js_web.createComponent(solid_js.For, {
@@ -8191,7 +8625,7 @@ const TouchArea = () => (() => {
 })();
 //#endregion
 //#region src/components/Manga/components/EndPage.tsx
-var _tmpl$$38 = /*#__PURE__*/ solid_js_web.template(\`<div>\`);
+var _tmpl$$39 = /*#__PURE__*/ solid_js_web.template(\`<div>\`);
 var _tmpl$2$7 = /*#__PURE__*/ solid_js_web.template(\`<div role=button tabindex=-1><div><p></p><button type=button></button><button type=button data-is-end></button><button type=button>\`);
 var _tmpl$3$2 = /*#__PURE__*/ solid_js_web.template(\`<p>\`);
 let delayTypeTimer = 0;
@@ -8263,7 +8697,7 @@ const EndPage = () => {
 				return solid_js_web.memo(() => !!(store.option.showComment && delayType() === "end"))() && store.commentList?.length;
 			},
 			get children() {
-				var _el$7 = _tmpl$$38();
+				var _el$7 = _tmpl$$39();
 				solid_js_web.addEventListener(_el$7, "wheel", stopPropagation);
 				solid_js_web.insert(_el$7, solid_js_web.createComponent(solid_js.For, {
 					get each() {
@@ -8315,10 +8749,10 @@ const EndPage = () => {
 };
 //#endregion
 //#region src/components/Manga/components/LoadingMask.tsx
-var _tmpl$$37 = /*#__PURE__*/ solid_js_web.template(\`<div><p>\`);
+var _tmpl$$38 = /*#__PURE__*/ solid_js_web.template(\`<div><p>\`);
 /** imgList 为空时显示的加载提示 */
 const LoadingMask = () => (() => {
-	var _el$ = _tmpl$$37(), _el$2 = _el$.firstChild;
+	var _el$ = _tmpl$$38(), _el$2 = _el$.firstChild;
 	solid_js_web.addEventListener(_el$, "wheel", stopPropagation);
 	solid_js_web.addEventListener(_el$, "mousedown", stopPropagation);
 	solid_js_web.addEventListener(_el$, "click", stopPropagation);
@@ -8342,7 +8776,7 @@ const useHover = (ref) => {
 };
 //#endregion
 //#region src/components/Manga/components/ScrollbarPageStatus.tsx
-var _tmpl$$36 = /*#__PURE__*/ solid_js_web.template(\`<div>\`);
+var _tmpl$$37 = /*#__PURE__*/ solid_js_web.template(\`<div>\`);
 const getScrollbarPage = (img, i, double = false) => {
 	let num;
 	if (store.option.scrollMode.enabled) num = getImg(i).size.height;
@@ -8360,7 +8794,7 @@ const getScrollbarPage = (img, i, double = false) => {
 	};
 };
 const ScrollbarPage = (props) => (() => {
-	var _el$ = _tmpl$$36();
+	var _el$ = _tmpl$$37();
 	solid_js_web.effect((_p$) => {
 		var _v$ = classes$2.scrollbarPage, _v$2 = \`\${props.num / scrollLength() * 100}%\`, _v$3 = props.loadType, _v$4 = props.translationType, _v$5 = props.upscale;
 		_v$ !== _p$.e && solid_js_web.className(_el$, _p$.e = _v$);
@@ -8423,7 +8857,7 @@ const ScrollbarPageStatus = () => {
 };
 //#endregion
 //#region src/components/Manga/components/Scrollbar.tsx
-var _tmpl$$35 = /*#__PURE__*/ solid_js_web.template(\`<div role=scrollbar tabindex=-1>\`);
+var _tmpl$$36 = /*#__PURE__*/ solid_js_web.template(\`<div role=scrollbar tabindex=-1>\`);
 var _tmpl$2$6 = /*#__PURE__*/ solid_js_web.template(\`<div>\`);
 /** 滚动条 */
 const Scrollbar = () => {
@@ -8484,7 +8918,7 @@ const Scrollbar = () => {
 		"--slider-top": sliderTop
 	});
 	const ScrollbarBase = (props) => (() => {
-		var _el$ = _tmpl$$35();
+		var _el$ = _tmpl$$36();
 		_el$.addEventListener("wheel", handleWheel);
 		var _ref$ = props.ref;
 		typeof _ref$ === "function" ? solid_js_web.use(_ref$, _el$) : props.ref = _el$;
@@ -8550,32 +8984,40 @@ const Scrollbar = () => {
 };
 //#endregion
 //#region F:/chaiNNer-GFISRv2/cache/comicread-node-modules/@material-design-icons+svg@0.14.15/node_modules/@material-design-icons/svg/round/auto_awesome.svg
-var _tmpl$$34 = /*#__PURE__*/ solid_js_web.template(\`<svg xmlns=http://www.w3.org/2000/svg viewBox="0 0 24 24"stroke=currentColor fill=currentColor stroke-width=0><path d="m19.46 8 .79-1.75L22 5.46a.5.5 0 0 0 0-.91l-1.75-.79L19.46 2a.5.5 0 0 0-.91 0l-.79 1.75-1.76.79a.5.5 0 0 0 0 .91l1.75.79.79 1.76c.18.39.74.39.92 0M11.5 9.5 9.91 6c-.35-.78-1.47-.78-1.82 0L6.5 9.5 3 11.09c-.78.36-.78 1.47 0 1.82l3.5 1.59L8.09 18c.36.78 1.47.78 1.82 0l1.59-3.5 3.5-1.59c.78-.36.78-1.47 0-1.82zm7.04 6.5-.79 1.75-1.75.79a.5.5 0 0 0 0 .91l1.75.79.79 1.76a.5.5 0 0 0 .91 0l.79-1.75 1.76-.79a.5.5 0 0 0 0-.91l-1.75-.79-.79-1.76a.508.508 0 0 0-.92 0">\`);
+var _tmpl$$35 = /*#__PURE__*/ solid_js_web.template(\`<svg xmlns=http://www.w3.org/2000/svg viewBox="0 0 24 24"stroke=currentColor fill=currentColor stroke-width=0><path d="m19.46 8 .79-1.75L22 5.46a.5.5 0 0 0 0-.91l-1.75-.79L19.46 2a.5.5 0 0 0-.91 0l-.79 1.75-1.76.79a.5.5 0 0 0 0 .91l1.75.79.79 1.76c.18.39.74.39.92 0M11.5 9.5 9.91 6c-.35-.78-1.47-.78-1.82 0L6.5 9.5 3 11.09c-.78.36-.78 1.47 0 1.82l3.5 1.59L8.09 18c.36.78 1.47.78 1.82 0l1.59-3.5 3.5-1.59c.78-.36.78-1.47 0-1.82zm7.04 6.5-.79 1.75-1.75.79a.5.5 0 0 0 0 .91l1.75.79.79 1.76a.5.5 0 0 0 .91 0l.79-1.75 1.76-.79a.5.5 0 0 0 0-.91l-1.75-.79-.79-1.76a.508.508 0 0 0-.92 0">\`);
 var auto_awesome_default = (props = {}) => (() => {
-	var _el$ = _tmpl$$34();
+	var _el$ = _tmpl$$35();
 	solid_js_web.spread(_el$, props, true, true);
 	return _el$;
 })();
 //#endregion
 //#region F:/chaiNNer-GFISRv2/cache/comicread-node-modules/@material-design-icons+svg@0.14.15/node_modules/@material-design-icons/svg/round/close.svg
-var _tmpl$$33 = /*#__PURE__*/ solid_js_web.template(\`<svg xmlns=http://www.w3.org/2000/svg viewBox="0 0 24 24"stroke=currentColor fill=currentColor stroke-width=0><path d="M18.3 5.71a.996.996 0 0 0-1.41 0L12 10.59 7.11 5.7A.996.996 0 1 0 5.7 7.11L10.59 12 5.7 16.89a.996.996 0 1 0 1.41 1.41L12 13.41l4.89 4.89a.996.996 0 1 0 1.41-1.41L13.41 12l4.89-4.89c.38-.38.38-1.02 0-1.4">\`);
+var _tmpl$$34 = /*#__PURE__*/ solid_js_web.template(\`<svg xmlns=http://www.w3.org/2000/svg viewBox="0 0 24 24"stroke=currentColor fill=currentColor stroke-width=0><path d="M18.3 5.71a.996.996 0 0 0-1.41 0L12 10.59 7.11 5.7A.996.996 0 1 0 5.7 7.11L10.59 12 5.7 16.89a.996.996 0 1 0 1.41 1.41L12 13.41l4.89 4.89a.996.996 0 1 0 1.41-1.41L13.41 12l4.89-4.89c.38-.38.38-1.02 0-1.4">\`);
 var close_default = (props = {}) => (() => {
-	var _el$ = _tmpl$$33();
+	var _el$ = _tmpl$$34();
 	solid_js_web.spread(_el$, props, true, true);
 	return _el$;
 })();
 //#endregion
 //#region F:/chaiNNer-GFISRv2/cache/comicread-node-modules/@material-design-icons+svg@0.14.15/node_modules/@material-design-icons/svg/round/fullscreen.svg
-var _tmpl$$32 = /*#__PURE__*/ solid_js_web.template(\`<svg xmlns=http://www.w3.org/2000/svg viewBox="0 0 24 24"stroke=currentColor fill=currentColor stroke-width=0><path d="M6 14c-.55 0-1 .45-1 1v3c0 .55.45 1 1 1h3c.55 0 1-.45 1-1s-.45-1-1-1H7v-2c0-.55-.45-1-1-1m0-4c.55 0 1-.45 1-1V7h2c.55 0 1-.45 1-1s-.45-1-1-1H6c-.55 0-1 .45-1 1v3c0 .55.45 1 1 1m11 7h-2c-.55 0-1 .45-1 1s.45 1 1 1h3c.55 0 1-.45 1-1v-3c0-.55-.45-1-1-1s-1 .45-1 1zM14 6c0 .55.45 1 1 1h2v2c0 .55.45 1 1 1s1-.45 1-1V6c0-.55-.45-1-1-1h-3c-.55 0-1 .45-1 1">\`);
+var _tmpl$$33 = /*#__PURE__*/ solid_js_web.template(\`<svg xmlns=http://www.w3.org/2000/svg viewBox="0 0 24 24"stroke=currentColor fill=currentColor stroke-width=0><path d="M6 14c-.55 0-1 .45-1 1v3c0 .55.45 1 1 1h3c.55 0 1-.45 1-1s-.45-1-1-1H7v-2c0-.55-.45-1-1-1m0-4c.55 0 1-.45 1-1V7h2c.55 0 1-.45 1-1s-.45-1-1-1H6c-.55 0-1 .45-1 1v3c0 .55.45 1 1 1m11 7h-2c-.55 0-1 .45-1 1s.45 1 1 1h3c.55 0 1-.45 1-1v-3c0-.55-.45-1-1-1s-1 .45-1 1zM14 6c0 .55.45 1 1 1h2v2c0 .55.45 1 1 1s1-.45 1-1V6c0-.55-.45-1-1-1h-3c-.55 0-1 .45-1 1">\`);
 var fullscreen_default = (props = {}) => (() => {
-	var _el$ = _tmpl$$32();
+	var _el$ = _tmpl$$33();
 	solid_js_web.spread(_el$, props, true, true);
 	return _el$;
 })();
 //#endregion
 //#region F:/chaiNNer-GFISRv2/cache/comicread-node-modules/@material-design-icons+svg@0.14.15/node_modules/@material-design-icons/svg/round/fullscreen_exit.svg
-var _tmpl$$31 = /*#__PURE__*/ solid_js_web.template(\`<svg xmlns=http://www.w3.org/2000/svg viewBox="0 0 24 24"stroke=currentColor fill=currentColor stroke-width=0><path d="M6 16h2v2c0 .55.45 1 1 1s1-.45 1-1v-3c0-.55-.45-1-1-1H6c-.55 0-1 .45-1 1s.45 1 1 1m2-8H6c-.55 0-1 .45-1 1s.45 1 1 1h3c.55 0 1-.45 1-1V6c0-.55-.45-1-1-1s-1 .45-1 1zm7 11c.55 0 1-.45 1-1v-2h2c.55 0 1-.45 1-1s-.45-1-1-1h-3c-.55 0-1 .45-1 1v3c0 .55.45 1 1 1m1-11V6c0-.55-.45-1-1-1s-1 .45-1 1v3c0 .55.45 1 1 1h3c.55 0 1-.45 1-1s-.45-1-1-1z">\`);
+var _tmpl$$32 = /*#__PURE__*/ solid_js_web.template(\`<svg xmlns=http://www.w3.org/2000/svg viewBox="0 0 24 24"stroke=currentColor fill=currentColor stroke-width=0><path d="M6 16h2v2c0 .55.45 1 1 1s1-.45 1-1v-3c0-.55-.45-1-1-1H6c-.55 0-1 .45-1 1s.45 1 1 1m2-8H6c-.55 0-1 .45-1 1s.45 1 1 1h3c.55 0 1-.45 1-1V6c0-.55-.45-1-1-1s-1 .45-1 1zm7 11c.55 0 1-.45 1-1v-2h2c.55 0 1-.45 1-1s-.45-1-1-1h-3c-.55 0-1 .45-1 1v3c0 .55.45 1 1 1m1-11V6c0-.55-.45-1-1-1s-1 .45-1 1v3c0 .55.45 1 1 1h3c.55 0 1-.45 1-1s-.45-1-1-1z">\`);
 var fullscreen_exit_default = (props = {}) => (() => {
+	var _el$ = _tmpl$$32();
+	solid_js_web.spread(_el$, props, true, true);
+	return _el$;
+})();
+//#endregion
+//#region F:/chaiNNer-GFISRv2/cache/comicread-node-modules/@material-design-icons+svg@0.14.15/node_modules/@material-design-icons/svg/round/link_off.svg
+var _tmpl$$31 = /*#__PURE__*/ solid_js_web.template(\`<svg xmlns=http://www.w3.org/2000/svg viewBox="0 0 24 24"stroke=currentColor fill=currentColor stroke-width=0><path d="M14 9h2.87c1.46 0 2.8.98 3.08 2.42.31 1.64-.74 3.11-2.22 3.48l1.53 1.53c1.77-.91 2.95-2.82 2.7-5.01C21.68 8.86 19.37 7 16.79 7H14c-.55 0-1 .45-1 1s.45 1 1 1M3.51 3.51A.996.996 0 1 0 2.1 4.92l2.64 2.64c-1.77.91-2.95 2.82-2.7 5.01C2.32 15.14 4.63 17 7.21 17H10c.55 0 1-.45 1-1s-.45-1-1-1H7.13c-1.46 0-2.8-.98-3.08-2.42-.31-1.64.75-3.11 2.22-3.48l2.12 2.12c-.23.19-.39.46-.39.78 0 .55.45 1 1 1h1.17l8.9 8.9a.996.996 0 1 0 1.41-1.41zM14 11l1.71 1.71A1.003 1.003 0 0 0 15 11z">\`);
+var link_off_default = (props = {}) => (() => {
 	var _el$ = _tmpl$$31();
 	solid_js_web.spread(_el$, props, true, true);
 	return _el$;
@@ -10282,6 +10724,18 @@ const defaultButtonList = [
 			return solid_js_web.createComponent(queue_default, {});
 		}
 	}),
+	() => solid_js_web.createComponent(IconButton$1, {
+		get tip() {
+			return helper.t("button.undo_split_spread");
+		},
+		get hidden() {
+			return !isCurrentSplitSpread();
+		},
+		onClick: undoSplitSpread,
+		get children() {
+			return solid_js_web.createComponent(link_off_default, {});
+		}
+	}),
 	() => solid_js_web.createComponent(solid_js.Show, {
 		get when() {
 			return store.option.translation.enabled;
@@ -10532,6 +10986,8 @@ const useCssVar = () => {
 //#endregion
 //#region src/components/Manga/hooks/useInit.ts
 const useInit = (props) => {
+	let lastImgList;
+	watchSpreadAlignment(() => props.show !== false);
 	watchDomSize("rootSize", refs.root);
 	const updateOption = (state) => {
 		state.defaultOption = helper.assign(defaultOption(), props.defaultOption ?? {});
@@ -10551,7 +11007,11 @@ const useInit = (props) => {
 			updateOption(state);
 		},
 		fillEffect(state) {
-			state.fillEffect = props.fillEffect ?? { "-1": true };
+			if (lastImgList !== props.imgList) return;
+			state.fillEffect = {
+				"-1": state.option.firstPageFill,
+				...props.fillEffect
+			};
 			updatePageData(state);
 		},
 		onExit(state) {
@@ -10600,6 +11060,7 @@ const useInit = (props) => {
 	solid_js.createEffect(() => helper.setManualDark(props.show === false ? void 0 : store.option.darkMode));
 	const handleImgList = () => {
 		setState((state) => {
+			lastImgList = props.imgList;
 			const newImgMap = {};
 			const newImgList = [];
 			for (const img of solid_js_store.unwrap(props.imgList)) {
@@ -10638,13 +11099,20 @@ const useInit = (props) => {
 			const deleteNum = deleteList.size;
 			/** 传入的是否是新漫画 */
 			const isNew = deleteNum >= oldImgSet.size * .8;
+			const layoutChanged = beginSpreadChapter(props.alignmentChapterId, newImgList);
 			/** 是否需要更新页面 */
-			const needUpdatePageData = needResetFillEffect || state.imgList.length !== newImgList.length || deleteNum > 0;
+			const needUpdatePageData = needResetFillEffect || layoutChanged || state.imgList.length !== newImgList.length || deleteNum > 0;
 			state.imgMap = newImgMap;
 			state.imgList = [...newImgList];
 			state.prop.onLoading?.(state.imgList.map((url) => state.imgMap[url]));
 			if (isNew) state.show.endPage = void 0;
-			if (isNew || needResetFillEffect) state.fillEffect = props.fillEffect ?? { "-1": true };
+			if (isNew || needResetFillEffect) {
+				state.fillEffect = {
+					"-1": state.option.firstPageFill,
+					...props.fillEffect
+				};
+				if (!props.fillEffect) resetImgState(state);
+			}
 			if (isNew || needUpdatePageData) {
 				updatePageData(state);
 				if (state.activePageIndex >= state.pageList.length) state.activePageIndex = state.pageList.length - 1;
@@ -10652,14 +11120,13 @@ const useInit = (props) => {
 			}
 			syncImgLoadState(state);
 			if (isNew || state.pageList.length === 0) {
-				resetImgState(state);
 				state.activePageIndex = 0;
 				scrollTo(0);
 				const { initialImgIndex } = props;
 				if (helper.isSafeInteger(initialImgIndex) && state.imgList.length > 1) {
 					const index = helper.clamp(0, initialImgIndex, state.imgList.length - 1);
 					if (state.option.scrollMode.enabled) return setTimeout(scrollViewImg, 500, index);
-					jumpToImg(index);
+					goToSourceImage(state, index, false);
 				}
 				return;
 			}
@@ -10673,7 +11140,7 @@ const useInit = (props) => {
 			if (state.activePageIndex > state.pageList.length - 1) state.activePageIndex = state.pageList.length - 1;
 		});
 	};
-	helper.createEffectOn(helper.createRootMemo(() => props.imgList), helper.throttle(handleImgList, 500));
+	helper.createEffectOn([helper.createRootMemo(() => props.imgList), () => props.alignmentChapterId], helper.throttle(handleImgList, 500));
 	refs.root.addEventListener("fullscreenchange", () => {
 		if (!document.fullscreenElement) return setState("fullscreen", false);
 		if (document.fullscreenElement.id === "comicRead" || document.fullscreenElement.classList.contains(classes$2.root)) setState("fullscreen", true);
@@ -10781,6 +11248,7 @@ exports.chainnerImageUrl = chainnerImageUrl;
 exports.chainnerReaderVisible = chainnerReaderVisible;
 exports.checkImgSize = checkImgSize;
 exports.clearChainnerCache = clearChainnerCache;
+exports.commitPageData = commitPageData;
 exports.constantScroll = constantScroll;
 exports.contentHeight = contentHeight;
 exports.cotransSettings = cotransSettings;
@@ -10801,6 +11269,8 @@ exports.getImgType = getImgType;
 exports.getPageTip = getPageTip;
 exports.getPageTop = getPageTop;
 exports.getTurnPageDir = getTurnPageDir;
+exports.goToPage = goToPage;
+exports.goToSourceImage = goToSourceImage;
 exports.handleClick = handleClick;
 exports.handleComicData = handleComicData;
 exports.handleEndTurnPage = handleEndTurnPage;
@@ -10826,6 +11296,7 @@ exports.initStore = initStore;
 exports.isAbreastMode = isAbreastMode;
 exports.isBottom = isBottom;
 exports.isChainnerUpscale = isChainnerUpscale;
+exports.isCurrentSplitSpread = isCurrentSplitSpread;
 exports.isDoubleMode = isDoubleMode;
 exports.isDrag = isDrag;
 exports.isEnableBg = isEnableBg;
@@ -10905,11 +11376,13 @@ exports.translationImage = translationImage;
 exports.translationImgs = translationImgs;
 exports.turnPage = turnPage;
 exports.turnPageAnimation = turnPageAnimation;
+exports.undoSplitSpread = undoSplitSpread;
 exports.updateImgLoadType = updateImgLoadType;
 exports.updateImgSize = updateImgSize;
 exports.updateImgType = updateImgType;
 exports.updateMitTranslators = updateMitTranslators;
 exports.updatePageData = updatePageData;
+exports.updateRecognizedLayout = updateRecognizedLayout;
 exports.updateShowRange = updateShowRange;
 exports.upscaleImage = upscaleImage;
 exports.watchDomSize = watchDomSize;
@@ -13395,7 +13868,10 @@ const useImgList = (coreCtx, currentImgListId) => {
 			initialImgIndex: void 0
 		};
 		if (progressId() !== id) return;
-		return coreCtx.setState("manga", progress);
+		return coreCtx.setState("manga", {
+			...progress,
+			alignmentChapterId: id
+		});
 	});
 };
 //#endregion

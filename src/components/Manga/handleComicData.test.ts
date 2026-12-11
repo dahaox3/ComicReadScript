@@ -24,6 +24,50 @@ const testWide = (
 };
 
 describe('跨页处理', () => {
+  it('pairs split spreads and repairs more than one offset in a chapter', () => {
+    const pages = Array.from({ length: 12 }, () => ({ type: '' }) as ComicImg);
+    const list = handleComicData(
+      pages,
+      { '-1': false },
+      { spreads: new Set([1, 6, 9]), conservative: true },
+    );
+    expect(list).toStrictEqual([
+      [0, -1],
+      [1, 2],
+      [3, 4],
+      [5, -1],
+      [6, 7],
+      [8, -1],
+      [9, 10],
+      [11, -1],
+    ]);
+    expect(list.flat().filter((index) => index !== -1)).toStrictEqual(
+      pages.map((_, index) => index),
+    );
+  });
+
+  it('keeps source pages in order when a split spread starts the chapter', () => {
+    const pages = Array.from({ length: 3 }, () => ({ type: '' }) as ComicImg);
+    expect(
+      handleComicData(
+        pages,
+        { '-1': true },
+        { spreads: new Set([0]), conservative: true },
+      ),
+    ).toStrictEqual([
+      [0, 1],
+      [2, -1],
+    ]);
+  });
+
+  it('keeps the earlier pairing when a mildly wide image is detected', () => {
+    const pages = Array.from({ length: 6 }, () => ({ type: '' }) as ComicImg);
+    pages[1] = { type: 'wide', width: 910, height: 1000 } as ComicImg;
+    expect(
+      handleComicData(pages, { '-1': false }, { conservative: true }),
+    ).toStrictEqual([[0, -1], [1], [2, 3], [4, 5]]);
+  });
+
   it('跨页在开头', () => {
     const { pageList, fillEffect } = testWide(['wide', '', '', '']);
     expect(pageList).toStrictEqual([[0], [1, 2], [3, -1]]);
@@ -119,7 +163,7 @@ const testMargin = (
       return img;
     }),
     fillEffect,
-    true,
+    { switchFill: true },
   );
   return { pageList, fillEffect };
 };

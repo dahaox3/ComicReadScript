@@ -45,6 +45,8 @@ export type MangaProps = {
 
   /** 图片url列表 */
   imgList: (ComicImgData | string)[];
+  /** Stable chapter identifier for automatic double-page layout. */
+  alignmentChapterId?: string;
   /** 页面填充数据 */
   fillEffect?: FillEffect;
   /** 初始图片索引（用于恢复阅读进度等场景） */
@@ -127,4 +129,5 @@ export { SettingsItemNumber } from './components/SettingsItemNumber';
 export { SettingsItemSwitch } from './components/SettingsItemSwitch';
 export type { ComicImg, BlankMargin } from './store/image';
 export { initStore, refs, setState, store, type State } from './store/index';
+export { goToPage } from './actions/pageData';
 export { defaultOption } from './store/option';

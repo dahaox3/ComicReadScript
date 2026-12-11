@@ -54,7 +54,7 @@ export const imgState = {
   imgList: [] as string[],
   pageList: [] as PageList,
 
-  fillEffect: { '-1': true } as FillEffect,
+  fillEffect: { '-1': false } as FillEffect,
 
   showRange: [0, 0] as [number, number],
   renderRange: [0, 0] as [number, number],

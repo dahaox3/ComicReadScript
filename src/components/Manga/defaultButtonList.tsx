@@ -2,6 +2,7 @@ import MdAutoAwesome from '@material-design-icons/svg/round/auto_awesome.svg';
 import MdClose from '@material-design-icons/svg/round/close.svg';
 import MdFullscreen from '@material-design-icons/svg/round/fullscreen.svg';
 import MdFullscreenExit from '@material-design-icons/svg/round/fullscreen_exit.svg';
+import MdLinkOff from '@material-design-icons/svg/round/link_off.svg';
 import MdLooksOne from '@material-design-icons/svg/round/looks_one.svg';
 import MdLooksTwo from '@material-design-icons/svg/round/looks_two.svg';
 import MdLowPriority from '@material-design-icons/svg/round/low_priority.svg';
@@ -20,6 +21,7 @@ import {
   canUseChainner,
   doubleClickZoom,
   handleScrollModeZoom,
+  isCurrentSplitSpread,
   isOnePageMode,
   isScrollMode,
   isTranslatingImage,
@@ -32,6 +34,7 @@ import {
   switchUpscale,
   translateCurrent,
   translateToEnd,
+  undoSplitSpread,
 } from './actions';
 import { AutoScrollButton } from './components/autoScroll';
 import { DownloadButton } from './components/DownloadButton';
@@ -135,6 +138,14 @@ export const defaultButtonList: ToolbarButtonList = [
       hidden={isOnePageMode()}
       onClick={switchFillEffect}
       children={<MdQueue />}
+    />
+  ),
+  () => (
+    <IconButton
+      tip={t('button.undo_split_spread')}
+      hidden={!isCurrentSplitSpread()}
+      onClick={undoSplitSpread}
+      children={<MdLinkOff />}
     />
   ),
   // 翻译

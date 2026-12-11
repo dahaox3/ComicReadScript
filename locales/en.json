@@ -25,6 +25,7 @@
     "page_mode_single": "Single page mode",
     "scroll_mode": "Scroll mode",
     "translate_current_page": "Translate current page",
+    "undo_split_spread": "Undo this automatic spread pairing",
     "zoom_in": "Zoom in",
     "zoom_out": "Zoom out"
   },

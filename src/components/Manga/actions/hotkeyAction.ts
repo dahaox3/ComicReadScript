@@ -1,6 +1,6 @@
 import { approx } from 'helper';
 
-import { setState, store } from '../store';
+import { store } from '../store';
 import { handleEndTurnPage } from './endPage';
 import { getImg, setOption } from './helper';
 import { reloadImg } from './imageLoad';
@@ -16,6 +16,7 @@ import {
   scrollTop,
   setAbreastScrollFill,
 } from './memo';
+import { goToPage } from './pageData';
 import { showImgList } from './renderPage';
 import { constantScroll, scrollBy, scrollTo } from './scroll';
 import {
@@ -186,12 +187,9 @@ export const handleHotkey = (hotkey: string, e?: KeyboardEvent) => {
       );
 
     case 'jump_to_home':
-      return setState('activePageIndex', 0);
+      return goToPage(0);
     case 'jump_to_end':
-      return setState(
-        'activePageIndex',
-        Math.max(0, store.pageList.length - 1),
-      );
+      return goToPage(store.pageList.length - 1);
     case 'jump_to_page':
       return void jumpToPage();
 

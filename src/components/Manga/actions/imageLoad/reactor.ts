@@ -8,6 +8,7 @@ import { handleImgRecognition, isInRenderRange } from '../imageRecognition';
 import { updateImgSize } from '../imageSize';
 import { imgList } from '../memo';
 import { showImgList } from '../renderPage';
+import { observeOriginalPage } from '../spreadAlignment';
 import { translationAll } from '../translation';
 import { updateImgLoadType } from './scheduler';
 import { forgetOriginalBytes, loadState, rememberOriginalBytes } from './state';
@@ -43,6 +44,7 @@ export const handleImgLoaded = (url: string, e?: HTMLImageElement) => {
     void updateImgLoadType();
     store.prop.onLoading?.(imgList(), store.imgMap[url]);
   }
+  observeOriginalPage(url, e);
   if (!e) return;
 
   updateImgSize(url, e.naturalWidth, e.naturalHeight);

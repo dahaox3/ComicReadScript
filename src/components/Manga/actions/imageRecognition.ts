@@ -14,7 +14,7 @@ import * as worker from 'worker/ImageRecognition';
 import { setState, store } from '../store';
 import { getImg, getImgEle, getImgIndexs } from './helper';
 import { updateImgSize } from './imageSize';
-import { updatePageData } from './pageData';
+import { updateRecognizedLayout } from './pageData';
 import { renderImgList } from './renderPage';
 
 /**
@@ -73,7 +73,7 @@ export const handleImgRecognition = async (
 const initWorker = once(() => {
   const mainFn = {
     log,
-    updatePageData: throttle(() => setState(updatePageData), 1000),
+    updatePageData: throttle(updateRecognizedLayout, 1000),
     setImg: ({ url, key, val, version }) => {
       if (!Reflect.has(store.imgMap, url)) return;
       // 版本不一致说明配置已变化，丢弃旧识别结果

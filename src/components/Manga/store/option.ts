@@ -180,7 +180,7 @@ const _defaultOption: Readonly<Option> = {
     area: 'left_right',
     shrinkMenu: false,
   },
-  firstPageFill: true,
+  firstPageFill: false,
   disableZoom: false,
   darkMode: undefined,
   swapPageTurnKey: false,

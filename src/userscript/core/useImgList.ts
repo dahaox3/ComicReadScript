@@ -26,6 +26,9 @@ export const useImgList = <T extends Record<string, any>>(
     // 查询期间漫画可能已切换，进度标识不一致时丢弃本次结果
     if (progressId() !== id) return;
 
-    return coreCtx.setState('manga', progress);
+    return coreCtx.setState('manga', {
+      ...progress,
+      alignmentChapterId: id,
+    });
   });
 };

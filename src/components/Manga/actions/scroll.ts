@@ -8,12 +8,12 @@ import {
   abreastColumnWidth,
   abreastScrollWidth,
   contentHeight,
-  imgPageMap,
   pageTopList,
   scrollLength,
   scrollPercentage,
   scrollTop,
 } from './memo';
+import { goToSourceImage } from './pageData';
 import { zoom } from './zoom';
 
 const _scrollTo = (top: number) => {
@@ -157,11 +157,9 @@ export const scrollViewImg = (i: number) => {
 };
 
 /** 跳转到指定图片的显示位置 */
-export const jumpToImg = (index: number) => {
+export const jumpToImg = (index: number, applyLayout = true) => {
   zoom(100);
   if (store.option.scrollMode.enabled) return scrollViewImg(index);
 
-  const pageNum = imgPageMap()[index];
-  if (pageNum === undefined) return;
-  setState('activePageIndex', pageNum);
+  setState((state) => goToSourceImage(state, index, applyLayout));
 };

@@ -6,6 +6,7 @@
 import {
   Manga,
   type MangaProps,
+  goToPage,
   refs,
   setState,
   store,
@@ -185,7 +186,7 @@ export const initComicReader = ({
     },
 
     /** 跳到指定页数（注意在双页模式下，页数不等于图片在列表里的序列数） */
-    goto: (pageIndex: number) => setState('activePageIndex', pageIndex),
+    goto: (pageIndex: number) => goToPage(pageIndex),
   };
 };
 

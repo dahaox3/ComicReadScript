@@ -3,7 +3,7 @@ import { createRootEffect } from 'helper';
 import { type State, setState, store } from '../store';
 import { type ComicImg } from '../store/image';
 import { placeholderSize } from './memo';
-import { updatePageData } from './pageData';
+import { updateRecognizedLayout } from './pageData';
 
 export const isWideType = (type: ComicImg['type']) =>
   type === 'wide' || type === 'long';
@@ -27,7 +27,7 @@ export const updateImgType = (state: State, draftImg: ComicImg) => {
   if (!draftImg.width || !draftImg.height) return false;
   draftImg.type = getImgType(draftImg as Required<ComicImg>);
 
-  if (isWideType(type) !== isWideType(draftImg.type)) updatePageData.throttle();
+  if (isWideType(type) !== isWideType(draftImg.type)) updateRecognizedLayout();
 
   return (type ?? state.defaultImgType) !== draftImg.type;
 };
@@ -57,7 +57,7 @@ createRootEffect((prevIsWide) => {
       return;
     }
 
-    if (isWide !== prevIsWide) updatePageData(state);
+    if (isWide !== prevIsWide) updateRecognizedLayout();
   });
 
   return isWide;

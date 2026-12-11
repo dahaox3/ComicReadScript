@@ -1,8 +1,9 @@
 import { type PointerState, type UseDrag, clamp, debounce } from 'helper';
 import { createSignal } from 'solid-js';
 
-import { refs, setState, store } from '../store';
+import { refs, store } from '../store';
 import { scrollLength, scrollPosition, sliderHeight } from './memo';
+import { goToPage } from './pageData';
 import { scrollTo } from './scroll';
 import { stopAutoScroll } from './switch';
 import { finishTurnAnimation } from './turnPageAnimator';
@@ -88,7 +89,6 @@ export const handleScrollbarSlider: UseDrag = ({ type, xy, initial }, e) => {
     else if (newPageIndex >= store.pageList.length)
       newPageIndex = store.pageList.length - 1;
 
-    if (newPageIndex !== store.activePageIndex)
-      setState('activePageIndex', newPageIndex);
+    if (newPageIndex !== store.activePageIndex) goToPage(newPageIndex);
   }
 };

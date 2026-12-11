@@ -6,11 +6,18 @@ import { type ComicImg, type FillEffect, type PageList } from './store/image';
 // 1. 因为不同汉化组处理情况不同不可能全部适配，所以只能是尽量适配*出现频率更多*的情况
 // 2. 因为大部分用户都不会在意正确页序，所以应该尽量少加填充页
 
+type LayoutOptions = {
+  switchFill?: boolean;
+  spreads?: ReadonlySet<number>;
+  conservative?: boolean;
+};
+
 type PageContext = {
   imgList: ComicImg[];
   fillEffect: FillEffect;
   nowFillIndex: number;
   switchFill?: boolean;
+  spreads: ReadonlySet<number>;
 };
 
 /** 判断图片是否是跨页图 */
@@ -25,21 +32,30 @@ const isWideImg = (img: ComicImg) => {
 };
 
 /** 根据填充页设置双页排列单页图片 */
-const arrangeImg = (pageList: number[], fill: boolean): PageList => {
+const arrangeImg = (
+  pageList: number[],
+  fill: boolean,
+  spreads: ReadonlySet<number>,
+): PageList => {
   if (pageList.length === 0) return [];
   const newPageList: PageList = [];
-  let imgCache: number[] = fill ? [-1] : [];
-  for (const i of pageList) {
-    imgCache.push(i);
-    if (imgCache.length === 2) {
-      newPageList.push(imgCache as [number, number]);
-      imgCache = [];
+  let waiting = fill ? -1 : undefined;
+  for (let position = 0; position < pageList.length; position += 1) {
+    const index = pageList[position];
+    if (spreads.has(index) && pageList[position + 1] === index + 1) {
+      if (waiting !== undefined && waiting !== -1)
+        newPageList.push([waiting, -1]);
+      newPageList.push([index, index + 1]);
+      waiting = undefined;
+      position += 1;
+    } else if (waiting === undefined) {
+      waiting = index;
+    } else {
+      newPageList.push([waiting, index]);
+      waiting = undefined;
     }
   }
-  if (imgCache.length === 1 && imgCache[0] !== -1) {
-    imgCache.push(-1);
-    newPageList.push(imgCache as [number]);
-  }
+  if (waiting !== undefined && waiting !== -1) newPageList.push([waiting, -1]);
 
   return newPageList;
 };
@@ -58,14 +74,18 @@ const computeAccuracy = (imgList: ComicImg[], pageList: PageList) => {
 /** 自动切换填充页设置到左右页正确率更高的情况 */
 const arrangePage = (
   pageList: number[],
-  { imgList, fillEffect, nowFillIndex, switchFill }: PageContext,
+  { imgList, fillEffect, nowFillIndex, switchFill, spreads }: PageContext,
 ): PageList => {
   const fill = Boolean(fillEffect[nowFillIndex]);
-  const newPageList = arrangeImg(pageList, fill);
-  if (!switchFill || typeof fillEffect[nowFillIndex] === 'number')
+  const newPageList = arrangeImg(pageList, fill, spreads);
+  if (
+    !switchFill ||
+    typeof fillEffect[nowFillIndex] === 'number' ||
+    pageList.some((index) => spreads.has(index))
+  )
     return newPageList;
 
-  const anotherPageList = arrangeImg(pageList, !fill);
+  const anotherPageList = arrangeImg(pageList, !fill, spreads);
   const anotherAccuracy = computeAccuracy(imgList, anotherPageList);
   if (anotherAccuracy === 0) return newPageList;
   const nowAccuracy = computeAccuracy(imgList, newPageList);
@@ -80,13 +100,14 @@ const arrangePage = (
 export const handleComicData = (
   imgList: ComicImg[],
   fillEffect: FillEffect,
-  switchFill?: boolean,
+  { switchFill, spreads = new Set<number>(), conservative }: LayoutOptions = {},
 ): PageList => {
   const context: PageContext = {
     imgList,
     fillEffect,
     nowFillIndex: -1,
     switchFill,
+    spreads,
   };
 
   const pageList: PageList = [];
@@ -106,10 +127,14 @@ export const handleComicData = (
     if (
       typeof fillEffect[context.nowFillIndex] === 'boolean' &&
       i < imgList.length - 2 &&
+      !cacheList.some((index) => spreads.has(index)) &&
+      (!conservative ||
+        (img.width !== undefined &&
+          img.height !== undefined &&
+          img.width / img.height >= 1.15)) &&
       (cacheList.length + (fillEffect[context.nowFillIndex] ? 1 : 0)) % 2 === 1
     ) {
       fillEffect[context.nowFillIndex] = !fillEffect[context.nowFillIndex];
-      return handleComicData(imgList, fillEffect, switchFill);
     }
 
     pageList.push(...arrangePage(cacheList, context), [i]);
