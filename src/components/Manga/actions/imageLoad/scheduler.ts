@@ -8,6 +8,7 @@ import { updateImgSize } from '../imageSize';
 import { imgList, preloadNum } from '../memo';
 import { renderImgList } from '../renderPage';
 import {
+  canAutoAlign,
   isNearAlignmentWindow,
   wantsAlignmentOriginal,
 } from '../spreadAlignment';
@@ -118,10 +119,13 @@ const planLoadBatch = () => {
   };
 
   if (store.imgList.length > 0) {
+    const { back, front } = preloadNum();
+    // A cold double-page layout needs several originals to confirm the gutter.
+    const forwardLimit = canAutoAlign(store) ? 4 : 2;
     // oxlint-disable-next-line no-unused-expressions
     loadRangeImg() || // 优先加载当前显示的图片
-      loadRangeImg(preloadNum().back) || // 再加载后面几页
-      loadRangeImg(-preloadNum().front) || // 再加载前面几页
+      loadRangeImg(back, forwardLimit) || // 再加载后面几页
+      loadRangeImg(-front) || // 再加载前面几页
       !store.option.alwaysLoadAllImg || // 根据设置决定是否要继续加载其余图片
       loadRangeImg(Infinity, 5) || // 加载当前页后面的图片
       loadRangeImg(Number.NEGATIVE_INFINITY, 5); // 加载当前页前面的图片
