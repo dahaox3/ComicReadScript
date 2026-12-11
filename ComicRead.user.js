@@ -3,7 +3,7 @@
 // @name:en         ComicRead chaiNNer
 // @name:ru         ComicRead chaiNNer
 // @namespace       dahaox3/ComicReadScript/chainner
-// @version         12.15.0-chainner.13
+// @version         12.15.0-chainner.14
 // @description     为漫画站增加双页阅读、翻译等优化体验的增强功能。百合会（记录阅读历史、自动签到等）、百合会新站、E-Hentai（关联外站、快捷收藏、标签染色、识别广告页等）、nhentai（彻底屏蔽漫画、无限滚动）、Yurifans（自动签到）、拷贝漫画(copymanga)（显示最后阅读记录、解锁隐藏漫画）、再漫画、漫画柜(manhuagui)、动漫屋(dm5)、mangabz、komiic、無限動漫、绅士漫画(wnacg)、禁漫天堂、NoyAcg、熱辣漫畫、hanime1、E-Hentai 镜像站、hitomi、hdoujin、SchaleNetwork、nude-moon、HentaiZap、IMHentai、HentaiEra、HentaiEnvy、EAHentai、HentaiNexus、AsmHentai、3Hentai、MangaDex、welovemanga、kisslove(klz9)、Pawchive、kemono、nekohouse、Pixiv、微博、明日方舟泰拉记事社、Postimages、ニコニコ漫画、最前線、芸能ヌード、Suwayomi、LANraragi
 // @description:en  Add dual-page reading, translation and other enhancements to comic sites. E-Hentai (Associate nhentai, Quick favorite, Colorize tags, Floating tag list, etc.) | nhentai (Totally block comics, Auto page turning) | E-Hentai 镜像站 | hitomi | hdoujin | SchaleNetwork | nude-moon | HentaiZap | IMHentai | HentaiEra | HentaiEnvy | EAHentai | HentaiNexus | AsmHentai | 3Hentai | Pawchive | kemono | nekohouse | MangaDex | welovemanga | kisslove(klz9)
 // @description:ru  Добавляет расширенные функции для удобства на сайт, такие как двухстраничный режим и перевод.
@@ -4136,11 +4136,12 @@ const [spreadEvidenceVersion, advanceSpreadEvidence] = solid_js.createSignal(0);
 let chapterKey = "";
 let chapterUrls = [];
 let chapterSources = [];
-let download;
-let sampling = false;
+let sampleScheduled = false;
 let lastCandidateCheck = "";
 const sources = /* @__PURE__ */ new Map();
 const queued = /* @__PURE__ */ new Map();
+const sampling = /* @__PURE__ */ new Map();
+const maxConcurrentSamples = 3;
 const seamScores = {
 	rtl: /* @__PURE__ */ new Map(),
 	ltr: /* @__PURE__ */ new Map()
@@ -4197,8 +4198,7 @@ const beginSpreadChapter = (id, urls) => {
 	seamScores.rtl.clear();
 	seamScores.ltr.clear();
 	for (let index = 0; index < urls.length - 1; index += 1) scoreSeam(index);
-	queued.clear();
-	download?.abort();
+	cancelSamples();
 	lastCandidateCheck = "";
 	advanceSpreadEvidence((version) => version + 1);
 	return true;
@@ -4365,17 +4365,20 @@ const sampleEdges = (image, width, height) => {
 		gutter: detectGutter(margin.data, 192)
 	};
 };
-const isOriginal = (url, element, img) => {
+const isReadableOriginal = (url, element, img) => {
 	const src = element.currentSrc || element.src;
 	if (img.blobUrl && src === img.blobUrl) return true;
 	try {
-		return src === new URL(url, document.baseURI).href;
+		const original = new URL(url, document.baseURI);
+		if (src !== original.href) return false;
+		if (original.protocol !== "http:" && original.protocol !== "https:") return true;
+		return original.origin === location.origin || element.crossOrigin !== null;
 	} catch {
 		return false;
 	}
 };
 const readEdges = async (url, img, { element, signal }) => {
-	if (element?.naturalWidth && isOriginal(url, element, img)) try {
+	if (element?.naturalWidth && isReadableOriginal(url, element, img)) try {
 		return sampleEdges(element, element.naturalWidth, element.naturalHeight);
 	} catch (error) {
 		if (!(error instanceof DOMException && error.name === "SecurityError")) throw error;
@@ -4401,46 +4404,61 @@ const isNear = (url) => {
 	const current = activeImgIndex();
 	return getImgIndexs(url).some((index) => index >= current - 4 && index <= current + 10);
 };
-const sampleNext = () => {
-	if (sampling || queued.size === 0) return;
-	sampling = true;
-	helper.requestIdleCallback(async () => {
-		try {
-			if (!shown()) {
-				queued.clear();
-				return;
+const cancelSamples = (keepNearby = false) => {
+	for (const url of queued.keys()) if (!keepNearby || !isNear(url)) queued.delete(url);
+	for (const [url, controller] of sampling) {
+		if (keepNearby && isNear(url)) continue;
+		sampling.delete(url);
+		controller.abort();
+	}
+};
+const samplePage = async (url, original) => {
+	const img = store.imgMap[url];
+	if (!img || sources.has(url)) return;
+	const controller = new AbortController();
+	sampling.set(url, controller);
+	try {
+		const edges = await readEdges(url, img, {
+			element: original ?? getImgEle(url, true),
+			signal: controller.signal
+		}).catch(() => null);
+		if (controller.signal.aborted || store.imgMap[url] !== img) return;
+		sources.set(url, edges);
+		if (edges) {
+			for (const index of getImgIndexs(url)) {
+				scoreSeam(index - 1);
+				scoreSeam(index);
 			}
-			const [url, original] = queued.entries().next().value ?? [];
-			if (!url) return;
-			queued.delete(url);
-			const img = store.imgMap[url];
-			if (!img || sources.has(url) || !isNear(url)) return;
-			const controller = new AbortController();
-			download = controller;
-			const edges = await readEdges(url, img, {
-				element: original ?? getImgEle(url, true),
-				signal: controller.signal
-			}).catch(() => null);
-			if (controller.signal.aborted || store.imgMap[url] !== img) return;
-			sources.set(url, edges);
-			if (edges) {
-				for (const index of getImgIndexs(url)) {
-					scoreSeam(index - 1);
-					scoreSeam(index);
-				}
-				advanceSpreadEvidence((version) => version + 1);
-			}
-		} finally {
-			download = void 0;
-			sampling = false;
-			sampleNext();
+			advanceSpreadEvidence((version) => version + 1);
 		}
-	}, 150);
+	} finally {
+		if (sampling.get(url) === controller) sampling.delete(url);
+		scheduleSamples();
+	}
+};
+const scheduleSamples = () => {
+	if (sampleScheduled || queued.size === 0 || sampling.size >= maxConcurrentSamples) return;
+	sampleScheduled = true;
+	helper.requestIdleCallback(() => {
+		sampleScheduled = false;
+		if (!shown()) {
+			cancelSamples();
+			return;
+		}
+		const current = activeImgIndex();
+		const closest = (url) => Math.min(...getImgIndexs(url).map((index) => Math.abs(index - current)));
+		const jobs = [...queued].toSorted(([a], [b]) => closest(a) - closest(b));
+		for (const [url, original] of jobs) {
+			if (sampling.size >= maxConcurrentSamples) break;
+			queued.delete(url);
+			if (isNear(url)) samplePage(url, original);
+		}
+	}, 65);
 };
 const observeOriginalPage = (url, element) => {
-	if (!shown() || sources.has(url) || !isNear(url)) return;
+	if (!shown() || sources.has(url) || sampling.has(url) || !isNear(url)) return;
 	if (element || !queued.has(url)) queued.set(url, element);
-	sampleNext();
+	scheduleSamples();
 };
 const watchSpreadAlignment = (isVisible) => {
 	helper.createEffectOn([
@@ -4451,10 +4469,10 @@ const watchSpreadAlignment = (isVisible) => {
 	], ([visible, current]) => {
 		refsVisible = visible;
 		if (!shown()) {
-			queued.clear();
-			download?.abort();
+			cancelSamples();
 			return;
 		}
+		cancelSamples(true);
 		for (const url of store.imgList.slice(Math.max(0, current - 4), current + 11)) if (store.imgMap[url]?.loadType === "loaded") observeOriginalPage(url);
 	});
 };
@@ -11259,7 +11277,14 @@ const useInit = (props) => {
 			if (state.activePageIndex > state.pageList.length - 1) state.activePageIndex = state.pageList.length - 1;
 		});
 	};
-	helper.createEffectOn([helper.createRootMemo(() => props.imgList), () => props.alignmentChapterId], helper.throttle(handleImgList, 500));
+	const mergeImgUpdates = helper.throttle(handleImgList, 500);
+	solid_js.onCleanup(mergeImgUpdates.clear);
+	helper.createEffectOn([helper.createRootMemo(() => props.imgList), () => props.alignmentChapterId], ([imgList, chapterId], previous) => {
+		if (store.imgList.length === 0 || imgList.length === 0 || chapterId !== previous?.[1]) {
+			mergeImgUpdates.clear();
+			handleImgList();
+		} else mergeImgUpdates();
+	});
 	refs.root.addEventListener("fullscreenchange", () => {
 		if (!document.fullscreenElement) return setState("fullscreen", false);
 		if (document.fullscreenElement.id === "comicRead" || document.fullscreenElement.classList.contains(classes$2.root)) setState("fullscreen", true);

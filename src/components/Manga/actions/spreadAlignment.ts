@@ -48,11 +48,12 @@ export { spreadEvidenceVersion };
 let chapterKey = '';
 let chapterUrls: string[] = [];
 let chapterSources: string[] = [];
-let download: AbortController | undefined;
-let sampling = false;
+let sampleScheduled = false;
 let lastCandidateCheck = '';
 const sources = new Map<string, PageEdges | null>();
 const queued = new Map<string, HTMLImageElement | undefined>();
+const sampling = new Map<string, AbortController>();
+const maxConcurrentSamples = 3;
 const seamScores = {
   rtl: new Map<number, number>(),
   ltr: new Map<number, number>(),
@@ -133,8 +134,7 @@ export const beginSpreadChapter = (id: string | undefined, urls: string[]) => {
   seamScores.rtl.clear();
   seamScores.ltr.clear();
   for (let index = 0; index < urls.length - 1; index += 1) scoreSeam(index);
-  queued.clear();
-  download?.abort();
+  cancelSamples();
   lastCandidateCheck = '';
   advanceSpreadEvidence((version) => version + 1);
   return true;
@@ -353,11 +353,19 @@ const sampleEdges = (
   };
 };
 
-const isOriginal = (url: string, element: HTMLImageElement, img: ComicImg) => {
+const isReadableOriginal = (
+  url: string,
+  element: HTMLImageElement,
+  img: ComicImg,
+) => {
   const src = element.currentSrc || element.src;
   if (img.blobUrl && src === img.blobUrl) return true;
   try {
-    return src === new URL(url, document.baseURI).href;
+    const original = new URL(url, document.baseURI);
+    if (src !== original.href) return false;
+    if (original.protocol !== 'http:' && original.protocol !== 'https:')
+      return true;
+    return original.origin === location.origin || element.crossOrigin !== null;
   } catch {
     return false;
   }
@@ -368,7 +376,7 @@ const readEdges = async (
   img: ComicImg,
   { element, signal }: { element?: HTMLImageElement; signal: AbortSignal },
 ) => {
-  if (element?.naturalWidth && isOriginal(url, element, img)) {
+  if (element?.naturalWidth && isReadableOriginal(url, element, img)) {
     try {
       return sampleEdges(element, element.naturalWidth, element.naturalHeight);
     } catch (error) {
@@ -405,50 +413,74 @@ const isNear = (url: string) => {
   );
 };
 
-const sampleNext = () => {
-  if (sampling || queued.size === 0) return;
-  sampling = true;
-  requestIdleCallback(async () => {
-    try {
-      if (!shown()) {
-        queued.clear();
-        return;
+const cancelSamples = (keepNearby = false) => {
+  for (const url of queued.keys())
+    if (!keepNearby || !isNear(url)) queued.delete(url);
+  for (const [url, controller] of sampling) {
+    if (keepNearby && isNear(url)) continue;
+    sampling.delete(url);
+    controller.abort();
+  }
+};
+
+const samplePage = async (url: string, original?: HTMLImageElement) => {
+  const img = store.imgMap[url];
+  if (!img || sources.has(url)) return;
+  const controller = new AbortController();
+  sampling.set(url, controller);
+  try {
+    const edges = await readEdges(url, img, {
+      element: original ?? getImgEle(url, true),
+      signal: controller.signal,
+    }).catch(() => null);
+    if (controller.signal.aborted || store.imgMap[url] !== img) return;
+    sources.set(url, edges);
+    if (edges) {
+      for (const index of getImgIndexs(url)) {
+        scoreSeam(index - 1);
+        scoreSeam(index);
       }
-      const [url, original] = queued.entries().next().value ?? [];
-      if (!url) return;
-      queued.delete(url);
-      const img = store.imgMap[url];
-      if (!img || sources.has(url) || !isNear(url)) return;
-      const controller = new AbortController();
-      download = controller;
-      const edges = await readEdges(url, img, {
-        element: original ?? getImgEle(url, true),
-        signal: controller.signal,
-      }).catch(() => null);
-      if (controller.signal.aborted || store.imgMap[url] !== img) return;
-      sources.set(url, edges);
-      if (edges) {
-        for (const index of getImgIndexs(url)) {
-          scoreSeam(index - 1);
-          scoreSeam(index);
-        }
-        advanceSpreadEvidence((version) => version + 1);
-      }
-    } finally {
-      download = undefined;
-      sampling = false;
-      sampleNext();
+      advanceSpreadEvidence((version) => version + 1);
     }
-  }, 150);
+  } finally {
+    if (sampling.get(url) === controller) sampling.delete(url);
+    scheduleSamples();
+  }
+};
+
+const scheduleSamples = () => {
+  if (
+    sampleScheduled ||
+    queued.size === 0 ||
+    sampling.size >= maxConcurrentSamples
+  )
+    return;
+  sampleScheduled = true;
+  requestIdleCallback(() => {
+    sampleScheduled = false;
+    if (!shown()) {
+      cancelSamples();
+      return;
+    }
+    const current = activeImgIndex();
+    const closest = (url: string) =>
+      Math.min(...getImgIndexs(url).map((index) => Math.abs(index - current)));
+    const jobs = [...queued].toSorted(([a], [b]) => closest(a) - closest(b));
+    for (const [url, original] of jobs) {
+      if (sampling.size >= maxConcurrentSamples) break;
+      queued.delete(url);
+      if (isNear(url)) void samplePage(url, original);
+    }
+  }, 65);
 };
 
 export const observeOriginalPage = (
   url: string,
   element?: HTMLImageElement,
 ) => {
-  if (!shown() || sources.has(url) || !isNear(url)) return;
+  if (!shown() || sources.has(url) || sampling.has(url) || !isNear(url)) return;
   if (element || !queued.has(url)) queued.set(url, element);
-  sampleNext();
+  scheduleSamples();
 };
 
 export const watchSpreadAlignment = (isVisible: () => boolean) => {
@@ -457,10 +489,10 @@ export const watchSpreadAlignment = (isVisible: () => boolean) => {
     ([visible, current]) => {
       refsVisible = visible;
       if (!shown()) {
-        queued.clear();
-        download?.abort();
+        cancelSamples();
         return;
       }
+      cancelSamples(true);
       // An already decoded image may have entered the window without a load event.
       for (const url of store.imgList.slice(
         Math.max(0, current - 4),

@@ -8,7 +8,7 @@ import {
   setManualDark,
   throttle,
 } from 'helper';
-import { createEffect, on } from 'solid-js';
+import { createEffect, on, onCleanup } from 'solid-js';
 import { unwrap } from 'solid-js/store';
 import { type SetRequired } from 'type-fest';
 
@@ -287,9 +287,21 @@ export const useInit = (props: MangaProps) => {
   };
 
   // 处理 imgList 参数的初始化和修改
+  const mergeImgUpdates = throttle(handleImgList, 500);
+  onCleanup(mergeImgUpdates.clear);
   createEffectOn(
     [createRootMemo(() => props.imgList), () => props.alignmentChapterId],
-    throttle(handleImgList, 500),
+    ([imgList, chapterId], previous) => {
+      // Merge incremental URL updates without delaying a chapter's first load.
+      if (
+        store.imgList.length === 0 ||
+        imgList.length === 0 ||
+        chapterId !== previous?.[1]
+      ) {
+        mergeImgUpdates.clear();
+        handleImgList();
+      } else mergeImgUpdates();
+    },
   );
 
   // 更新 fullscreen 参数
