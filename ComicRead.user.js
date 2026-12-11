@@ -3,7 +3,7 @@
 // @name:en         ComicRead chaiNNer
 // @name:ru         ComicRead chaiNNer
 // @namespace       dahaox3/ComicReadScript/chainner
-// @version         12.15.0-chainner.16
+// @version         12.15.0-chainner.17
 // @description     为漫画站增加双页阅读、翻译等优化体验的增强功能。百合会（记录阅读历史、自动签到等）、百合会新站、E-Hentai（关联外站、快捷收藏、标签染色、识别广告页等）、nhentai（彻底屏蔽漫画、无限滚动）、Yurifans（自动签到）、拷贝漫画(copymanga)（显示最后阅读记录、解锁隐藏漫画）、再漫画、漫画柜(manhuagui)、动漫屋(dm5)、mangabz、komiic、無限動漫、绅士漫画(wnacg)、禁漫天堂、NoyAcg、熱辣漫畫、hanime1、E-Hentai 镜像站、hitomi、hdoujin、SchaleNetwork、nude-moon、HentaiZap、IMHentai、HentaiEra、HentaiEnvy、EAHentai、HentaiNexus、AsmHentai、3Hentai、MangaDex、welovemanga、kisslove(klz9)、Pawchive、kemono、nekohouse、Pixiv、微博、明日方舟泰拉记事社、Postimages、ニコニコ漫画、最前線、芸能ヌード、Suwayomi、LANraragi
 // @description:en  Add dual-page reading, translation and other enhancements to comic sites. E-Hentai (Associate nhentai, Quick favorite, Colorize tags, Floating tag list, etc.) | nhentai (Totally block comics, Auto page turning) | E-Hentai 镜像站 | hitomi | hdoujin | SchaleNetwork | nude-moon | HentaiZap | IMHentai | HentaiEra | HentaiEnvy | EAHentai | HentaiNexus | AsmHentai | 3Hentai | Pawchive | kemono | nekohouse | MangaDex | welovemanga | kisslove(klz9)
 // @description:ru  Добавляет расширенные функции для удобства на сайт, такие как двухстраничный режим и перевод.
@@ -3931,9 +3931,11 @@ const abreastShowColumn = helper.createThrottleMemo(() => {
 const abreastContentWidth = helper.createRootMemo(() => abreastArea().columns.length * abreastColumnWidth() + (abreastArea().columns.length - 1) * store.option.scrollMode.spacing * 7);
 /** 并排卷轴模式下的最大滚动距离 */
 const abreastScrollWidth = helper.createRootMemo(() => abreastContentWidth() - store.rootSize.width);
+const minInset = 5;
+const maxInset = 21;
 const luminanceAt = (rgba, index) => 54 * rgba[index] + 183 * rgba[index + 1] + 19 * rgba[index + 2] >> 8;
-/** Find a frame line that consistently starts immediately after the margin. */
-const findFrame = (rgba, height, side) => {
+/** Find frame lines that consistently start immediately after a margin. */
+const findFrames = (rgba, height, side) => {
 	const strip = 24;
 	const bands = Array.from({ length: 4 }, () => new Uint16Array(strip));
 	const rows = height - 16;
@@ -3946,55 +3948,63 @@ const findFrame = (rgba, height, side) => {
 			break;
 		}
 	}
-	let inset = 0;
-	let coverage = 0;
-	for (let x = 5; x < 22; x += 1) {
+	const frames = [];
+	for (let x = minInset; x <= maxInset; x += 1) {
 		const group = bands.map((band) => band[x - 1] + band[x] + band[x + 1]);
 		if (group.filter((count) => count >= rows * .095).length < 3) continue;
-		const fraction = group.reduce((total, count) => total + count, 0) / rows;
-		if (fraction <= coverage) continue;
-		inset = x;
-		coverage = fraction;
+		const coverage = group.reduce((total, count) => total + count, 0) / rows;
+		if (coverage >= .42) frames.push({
+			inset: x,
+			coverage
+		});
 	}
-	return {
-		inset,
-		coverage
+	return frames;
+};
+const measureGutters = (rgba, height) => {
+	const left = findFrames(rgba, height, "left");
+	const right = findFrames(rgba, height, "right");
+	if (left.length > 0 || right.length > 0) return {
+		left,
+		right
 	};
 };
-const detectGutter = (rgba, height) => {
-	const left = findFrame(rgba, height, "left");
-	const right = findFrame(rgba, height, "right");
-	if (Math.abs(left.coverage - right.coverage) < .16) return;
-	const side = left.coverage > right.coverage ? "left" : "right";
-	const frame = side === "left" ? left : right;
-	if (frame.coverage < .58) return;
-	return {
-		side,
-		inset: frame.inset
-	};
+const phase = ([index, side]) => (side === "left" ? 0 : 1) ^ index % 2;
+const coverageNear = (frames, inset) => {
+	let coverage = 0;
+	for (const frame of frames) if (Math.abs(frame.inset - inset) <= 2) coverage = Math.max(coverage, frame.coverage);
+	return coverage;
 };
-const phase = ([index, { side }]) => (side === "left" ? 0 : 1) ^ index % 2;
-/** A repeated inset on alternating pages distinguishes a binding margin from a panel border. */
-const confirmGutters = (marks) => {
+/** Check the same inset on neighboring pages before choosing their binding sides. */
+const confirmGutters = (profiles) => {
 	const confirmed = /* @__PURE__ */ new Map();
-	const run = [];
-	const finishRun = () => {
+	if (profiles.size < 4) return /* @__PURE__ */ new Map();
+	const pages = [...profiles].toSorted(([a], [b]) => a - b);
+	const finishRun = (run) => {
 		if (run.length < 4) return;
-		const leftCount = run.filter(([, mark]) => mark.side === "left").length;
+		const leftCount = run.filter(([, side]) => side === "left").length;
 		if (leftCount < 2 || run.length - leftCount < 2) return;
-		for (const [index, { side }] of run) confirmed.set(index, side);
-	};
-	for (const entry of [...marks].toSorted(([a], [b]) => a - b)) {
-		const [first] = run;
-		const last = run.at(-1);
-		if (first && last && (entry[0] - last[0] > 3 || phase(entry) !== phase(first) || Math.abs(entry[1].inset - first[1].inset) > 3)) {
-			finishRun();
-			run.length = 0;
+		for (const [index, side] of run) {
+			const earlier = confirmed.get(index);
+			confirmed.set(index, earlier === void 0 || earlier === side ? side : null);
 		}
-		run.push(entry);
+	};
+	for (let inset = minInset; inset <= maxInset; inset += 1) {
+		const run = [];
+		for (const [index, profile] of pages) {
+			const left = coverageNear(profile.left, inset);
+			const right = coverageNear(profile.right, inset);
+			if (Math.max(left, right) < .58 || Math.abs(left - right) < .16) continue;
+			const entry = [index, left > right ? "left" : "right"];
+			const last = run.at(-1);
+			if (last && (index - last[0] > 3 || phase(entry) !== phase(last))) {
+				finishRun(run);
+				run.length = 0;
+			}
+			run.push(entry);
+		}
+		finishRun(run);
 	}
-	finishRun();
-	return confirmed;
+	return new Map([...confirmed].filter((entry) => entry[1] !== null).toSorted(([a], [b]) => a - b));
 };
 //#endregion
 //#region src/components/Manga/spreadMatch.ts
@@ -4366,7 +4376,7 @@ const sampleEdges = (image, width, height) => {
 			outer: columns[3],
 			inner: columns[2]
 		},
-		gutter: detectGutter(margin.data, 192)
+		gutter: measureGutters(margin.data, 192)
 	};
 };
 const isReadableOriginal = (url, element, img) => {

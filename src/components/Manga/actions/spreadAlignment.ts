@@ -3,13 +3,13 @@ import { downloadImg } from 'request';
 import { createSignal } from 'solid-js';
 
 import {
-  type GutterMark,
+  type GutterProfile,
   type GutterSide,
   confirmGutters,
-  detectGutter,
   gutterSamplesAcrossPage,
   gutterStripWidth,
   luminanceAt,
+  measureGutters,
 } from '../gutterMatch';
 import {
   type PageEdges,
@@ -226,7 +226,7 @@ const recognizedGutters = (directPairs: readonly SavedPair[]) => {
     blocked.add(index);
     blocked.add(index + 1);
   }
-  const marks = new Map<number, GutterMark>();
+  const marks = new Map<number, GutterProfile>();
   for (const [index, url] of chapterUrls.entries()) {
     if (blocked.has(index)) continue;
     const gutter = sources.get(url)?.gutter;
@@ -353,7 +353,7 @@ const sampleEdges = (
     height,
     left: { outer: columns[0], inner: columns[1] },
     right: { outer: columns[3], inner: columns[2] },
-    gutter: detectGutter(margin.data, edgeHeight),
+    gutter: measureGutters(margin.data, edgeHeight),
   };
 };
 

@@ -1,14 +1,17 @@
 export type GutterSide = 'left' | 'right';
-export type GutterMark = { side: GutterSide; inset: number };
+type Frame = { inset: number; coverage: number };
+export type GutterProfile = { left: Frame[]; right: Frame[] };
 
 export const gutterSamplesAcrossPage = 200;
 export const gutterStripWidth = 24;
+const minInset = 5;
+const maxInset = gutterStripWidth - 3;
 
 export const luminanceAt = (rgba: Uint8ClampedArray, index: number) =>
   (54 * rgba[index] + 183 * rgba[index + 1] + 19 * rgba[index + 2]) >> 8;
 
-/** Find a frame line that consistently starts immediately after the margin. */
-const findFrame = (
+/** Find frame lines that consistently start immediately after a margin. */
+const findFrames = (
   rgba: Uint8ClampedArray,
   height: number,
   side: GutterSide,
@@ -26,61 +29,80 @@ const findFrame = (
     }
   }
 
-  let inset = 0;
-  let coverage = 0;
-  for (let x = 5; x < strip - 2; x += 1) {
+  const frames: Frame[] = [];
+  for (let x = minInset; x <= maxInset; x += 1) {
     const group = bands.map((band) => band[x - 1] + band[x] + band[x + 1]);
     if (group.filter((count) => count >= rows * 0.095).length < 3) continue;
-    const fraction = group.reduce((total, count) => total + count, 0) / rows;
-    if (fraction <= coverage) continue;
-    inset = x;
-    coverage = fraction;
+    const coverage = group.reduce((total, count) => total + count, 0) / rows;
+    if (coverage >= 0.42) frames.push({ inset: x, coverage });
   }
-  return { inset, coverage };
+  return frames;
 };
 
-export const detectGutter = (rgba: Uint8ClampedArray, height: number) => {
-  const left = findFrame(rgba, height, 'left');
-  const right = findFrame(rgba, height, 'right');
-  if (Math.abs(left.coverage - right.coverage) < 0.16) return;
-  const side: GutterSide = left.coverage > right.coverage ? 'left' : 'right';
-  const frame = side === 'left' ? left : right;
-  if (frame.coverage < 0.58) return;
-  return { side, inset: frame.inset };
+export const measureGutters = (
+  rgba: Uint8ClampedArray,
+  height: number,
+): GutterProfile | undefined => {
+  const left = findFrames(rgba, height, 'left');
+  const right = findFrames(rgba, height, 'right');
+  if (left.length > 0 || right.length > 0) return { left, right };
 };
 
-type PageMark = [index: number, mark: GutterMark];
+type PageMark = [index: number, side: GutterSide];
 
-const phase = ([index, { side }]: PageMark) =>
+const phase = ([index, side]: PageMark) =>
   (side === 'left' ? 0 : 1) ^ (index % 2);
 
-/** A repeated inset on alternating pages distinguishes a binding margin from a panel border. */
-export const confirmGutters = (marks: ReadonlyMap<number, GutterMark>) => {
-  const confirmed = new Map<number, GutterSide>();
-  const run: PageMark[] = [];
+const coverageNear = (frames: readonly Frame[], inset: number) => {
+  let coverage = 0;
+  for (const frame of frames)
+    if (Math.abs(frame.inset - inset) <= 2)
+      coverage = Math.max(coverage, frame.coverage);
+  return coverage;
+};
 
-  const finishRun = () => {
+/** Check the same inset on neighboring pages before choosing their binding sides. */
+export const confirmGutters = (
+  profiles: ReadonlyMap<number, GutterProfile>,
+) => {
+  const confirmed = new Map<number, GutterSide | null>();
+  if (profiles.size < 4) return new Map<number, GutterSide>();
+  const pages = [...profiles].toSorted(([a], [b]) => a - b);
+
+  const finishRun = (run: PageMark[]) => {
     if (run.length < 4) return;
-    const leftCount = run.filter(([, mark]) => mark.side === 'left').length;
+    const leftCount = run.filter(([, side]) => side === 'left').length;
     if (leftCount < 2 || run.length - leftCount < 2) return;
-    for (const [index, { side }] of run) confirmed.set(index, side);
+    for (const [index, side] of run) {
+      const earlier = confirmed.get(index);
+      confirmed.set(
+        index,
+        earlier === undefined || earlier === side ? side : null,
+      );
+    }
   };
 
-  for (const entry of [...marks].toSorted(([a], [b]) => a - b)) {
-    const [first] = run;
-    const last = run.at(-1);
-    if (
-      first &&
-      last &&
-      (entry[0] - last[0] > 3 ||
-        phase(entry) !== phase(first) ||
-        Math.abs(entry[1].inset - first[1].inset) > 3)
-    ) {
-      finishRun();
-      run.length = 0;
+  for (let inset = minInset; inset <= maxInset; inset += 1) {
+    const run: PageMark[] = [];
+    for (const [index, profile] of pages) {
+      const left = coverageNear(profile.left, inset);
+      const right = coverageNear(profile.right, inset);
+      if (Math.max(left, right) < 0.58 || Math.abs(left - right) < 0.16)
+        continue;
+      const entry: PageMark = [index, left > right ? 'left' : 'right'];
+      const last = run.at(-1);
+      if (last && (index - last[0] > 3 || phase(entry) !== phase(last))) {
+        finishRun(run);
+        run.length = 0;
+      }
+      run.push(entry);
     }
-    run.push(entry);
+    finishRun(run);
   }
-  finishRun();
-  return confirmed;
+
+  return new Map(
+    [...confirmed]
+      .filter((entry): entry is PageMark => entry[1] !== null)
+      .toSorted(([a], [b]) => a - b),
+  );
 };
