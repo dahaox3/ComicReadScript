@@ -118,6 +118,28 @@ describe('gM request cancellation cleanup', () => {
     expect(aborted).not.toHaveBeenCalled();
   });
 
+  it('keeps the image MIME type when reading a fetch response with progress', async () => {
+    const image = '<svg xmlns="http://www.w3.org/2000/svg"></svg>';
+    vi.stubGlobal(
+      'fetch',
+      vi.fn<typeof fetch>().mockResolvedValue(
+        new Response(image, {
+          headers: { 'Content-Type': 'image/svg+xml' },
+        }),
+      ),
+    );
+    const onprogress = vi.fn<() => void>();
+    const { response } = await request<Blob>('/original.svg', {
+      responseType: 'blob',
+      onprogress,
+    });
+    expect(response.type).toBe('image/svg+xml');
+    expect(response.size).toBe(image.length);
+    expect(onprogress).toHaveBeenCalledWith(
+      expect.objectContaining({ loaded: image.length }),
+    );
+  });
+
   it('ends a stalled GM request even if the manager never reports timeout or abort', async () => {
     vi.useFakeTimers();
     const aborted = vi.fn<() => void>();

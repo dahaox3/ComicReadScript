@@ -1,7 +1,28 @@
 import { ReactiveSet } from 'helper';
 import { batch } from 'solid-js';
+import { unwrap } from 'solid-js/store';
 
 import { type State } from '../../store';
+import { type ComicImg } from '../../store/image';
+
+const originalBytes = new WeakMap<ComicImg, { url: string; blob: Blob }>();
+
+export const rememberOriginalBytes = (
+  img: ComicImg,
+  url: string,
+  blob: Blob,
+) => {
+  originalBytes.set(unwrap(img), { url, blob });
+};
+
+export const getOriginalBytes = (img: ComicImg) => {
+  const original = originalBytes.get(unwrap(img));
+  return original?.url === img.blobUrl ? original?.blob : undefined;
+};
+
+export const forgetOriginalBytes = (img: ComicImg) => {
+  originalBytes.delete(unwrap(img));
+};
 
 /** 图片加载管理器的持久状态 */
 export const loadState = {
@@ -17,14 +38,17 @@ export const loadState = {
   /** 当前 loadType === 'loading' 的图片 url 集合 */
   loadingUrlSet: new ReactiveSet<string>(),
 
-  /** 存放正在使用「图像识别」功能特殊下载的图片 url 所对应的 AbortController */
-  abortMap: new Map<string, AbortController>(),
+  /** 正在下载到 Blob 的原图 */
+  abortMap: new Map<string, { img: ComicImg; controller: AbortController }>(),
 };
 
-export const setLoadingUrlSet = (urls: Iterable<string>) => {
+export const setLoadingUrlSet = (urls: ReadonlySet<string>) => {
+  const current = loadState.loadingUrlSet;
+  if (current.size === urls.size && [...urls].every((url) => current.has(url)))
+    return;
   batch(() => {
-    loadState.loadingUrlSet.clear();
-    for (const url of urls) loadState.loadingUrlSet.add(url);
+    current.clear();
+    for (const url of urls) current.add(url);
   });
 };
 

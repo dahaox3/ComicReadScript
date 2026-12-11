@@ -24,31 +24,46 @@ const getAbreastColumnImg = (column: number, img: number) => {
   return columns[clamp(0, column, columns.length - 1)]?.at(img) ?? 0;
 };
 
+const setRanges = (
+  state: State,
+  showRange: State['showRange'],
+  renderRange: State['renderRange'],
+) => {
+  if (
+    state.showRange[0] !== showRange[0] ||
+    state.showRange[1] !== showRange[1]
+  )
+    state.showRange = showRange;
+  if (
+    state.renderRange[0] !== renderRange[0] ||
+    state.renderRange[1] !== renderRange[1]
+  )
+    state.renderRange = renderRange;
+};
+
 /** 计算显示页面 */
 export const updateShowRange = (state: State) => {
   if (scrollLength() === 0) {
-    state.showRange = [0, 0];
-    state.renderRange = state.showRange;
+    setRanges(state, [0, 0], [0, 0]);
   } else if (!state.option.scrollMode.enabled) {
     // 翻页模式
-    state.showRange = [state.activePageIndex, state.activePageIndex];
-    state.renderRange = [
-      clamp(0, state.activePageIndex - 1, state.pageList.length - 1),
-      clamp(0, state.activePageIndex + 1, state.pageList.length - 1),
-    ];
+    setRanges(
+      state,
+      [state.activePageIndex, state.activePageIndex],
+      [
+        clamp(0, state.activePageIndex - 1, state.pageList.length - 1),
+        clamp(0, state.activePageIndex + 1, state.pageList.length - 1),
+      ],
+    );
   } else if (state.option.scrollMode.abreastMode) {
     // 并排卷轴模式
     const { start, end } = abreastShowColumn();
 
-    state.showRange = [
-      getAbreastColumnImg(start, 0),
-      getAbreastColumnImg(end, -1),
-    ];
-
-    state.renderRange = [
-      getAbreastColumnImg(start - 2, 0),
-      getAbreastColumnImg(end + 2, -1),
-    ];
+    setRanges(
+      state,
+      [getAbreastColumnImg(start, 0), getAbreastColumnImg(end, -1)],
+      [getAbreastColumnImg(start - 2, 0), getAbreastColumnImg(end + 2, -1)],
+    );
   } else {
     // 普通卷轴模式
     const top = scrollTop();
@@ -61,10 +76,11 @@ export const updateShowRange = (state: State) => {
     const bottomImg = findTopPage(bottom, topImg);
     const renderBottomImg = findTopPage(rednerBottom, bottomImg);
 
-    state.showRange = [topImg, bottomImg];
-    state.renderRange = [renderTopImg, renderBottomImg];
+    setRanges(state, [topImg, bottomImg], [renderTopImg, renderBottomImg]);
   }
 };
+
+const updateRangeOnScroll = throttle(() => setState(updateShowRange));
 
 createEffectOn(
   [
@@ -76,12 +92,10 @@ createEffectOn(
     abreastShowColumn,
     scrollTop,
   ],
-  throttle(() => setState(updateShowRange)),
-  // 两种卷轴模式下都可以通过在每次滚动后记录
-  // 当前 `显示的第一张图片的 bottom` 和 `最后一张图片的 top` 作为忽略范围，
-  // 在每次滚动后检查是否超出了这个范围，没超出就说明本次滚动不会显示或消失任何图片
-  // 以此进行性能优化
-  // 不过两个卷轴模式都要这么处理挺麻烦的，姑且先用 throttle 顶上，后面有需要再优化
+  ([, scrollMode]) => {
+    if (scrollMode) updateRangeOnScroll();
+    else setState(updateShowRange);
+  },
 );
 
 /** 获取指定范围内页面所包含的图片 */
@@ -109,7 +123,6 @@ export const showImgList = createRootMemo(() =>
 
 /** 更新每张图片在 store 中的显示状态 */
 createEffectOn(
-  () => store.renderRange,
   () => {
     const newState: Record<number, 0 | 1 | ''> = {};
     for (let [i] = store.renderRange; i <= store.renderRange[1]; i++) {
@@ -124,8 +137,9 @@ createEffectOn(
       }
     }
 
-    setState('imgShowState', reconcile(newState));
+    return newState;
   },
+  (newState) => setState('imgShowState', reconcile(newState)),
 );
 
 // 卷轴模式下，将当前显示的第一页作为当前页

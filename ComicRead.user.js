@@ -3,7 +3,7 @@
 // @name:en         ComicRead chaiNNer
 // @name:ru         ComicRead chaiNNer
 // @namespace       dahaox3/ComicReadScript/chainner
-// @version         12.15.0-chainner.7
+// @version         12.15.0-chainner.10
 // @description     为漫画站增加双页阅读、翻译等优化体验的增强功能。百合会（记录阅读历史、自动签到等）、百合会新站、E-Hentai（关联外站、快捷收藏、标签染色、识别广告页等）、nhentai（彻底屏蔽漫画、无限滚动）、Yurifans（自动签到）、拷贝漫画(copymanga)（显示最后阅读记录、解锁隐藏漫画）、再漫画、漫画柜(manhuagui)、动漫屋(dm5)、mangabz、komiic、無限動漫、绅士漫画(wnacg)、禁漫天堂、NoyAcg、熱辣漫畫、hanime1、E-Hentai 镜像站、hitomi、hdoujin、SchaleNetwork、nude-moon、HentaiZap、IMHentai、HentaiEra、HentaiEnvy、EAHentai、HentaiNexus、AsmHentai、3Hentai、MangaDex、welovemanga、kisslove(klz9)、Pawchive、kemono、nekohouse、Pixiv、微博、明日方舟泰拉记事社、Postimages、ニコニコ漫画、最前線、芸能ヌード、Suwayomi、LANraragi
 // @description:en  Add dual-page reading, translation and other enhancements to comic sites. E-Hentai (Associate nhentai, Quick favorite, Colorize tags, Floating tag list, etc.) | nhentai (Totally block comics, Auto page turning) | E-Hentai 镜像站 | hitomi | hdoujin | SchaleNetwork | nude-moon | HentaiZap | IMHentai | HentaiEra | HentaiEnvy | EAHentai | HentaiNexus | AsmHentai | 3Hentai | Pawchive | kemono | nekohouse | MangaDex | welovemanga | kisslove(klz9)
 // @description:ru  Добавляет расширенные функции для удобства на сайт, такие как двухстраничный режим и перевод.
@@ -3144,7 +3144,7 @@ const readBlobWithProgress = async (res, onprogress) => {
 	} finally {
 		reader.releaseLock();
 	}
-	return new Blob(chunks);
+	return new Blob(chunks, { type: res.headers.get("Content-Type") ?? "" });
 };
 const requestSignal = ({ timeout, signal }) => {
 	if (timeout === 0) return signal;
@@ -3286,12 +3286,12 @@ let solid_js_web = require("solid-js/web");
 let helper = require("helper");
 let solid_js = require("solid-js");
 let solid_js_store = require("solid-js/store");
+let components_Toast = require("components/Toast");
 let request = require("request");
 let comlink = require("comlink");
 comlink = __toESM(comlink, 1);
 let worker_ImageRecognition = require("worker/ImageRecognition");
 worker_ImageRecognition = __toESM(worker_ImageRecognition, 1);
-let components_Toast = require("components/Toast");
 let components_InputDialog = require("components/InputDialog");
 let worker_ImageUpscale = require("worker/ImageUpscale");
 worker_ImageUpscale = __toESM(worker_ImageUpscale, 1);
@@ -3987,18 +3987,30 @@ const pageHeightList = helper.createThrottleMemo(() => {
 	return scrollPageList().map((row) => Math.max(...row.flatMap((indexs) => indexs.filter((i) => i !== -1).map((i) => imgDisplayHeight(getImg(i).size)))));
 }, 100);
 /** 卷轴模式下每页位置 */
-const pageTopList = helper.createRootMemo(() => {
-	if (!isScrollMode()) return [];
-	const list = Array.from({ length: store.pageList.length });
+const pageOffsets = helper.createRootMemo(() => {
+	const tops = [];
+	let ordered = true;
+	if (!isScrollMode()) return {
+		tops,
+		ordered
+	};
 	const rows = scrollPageList();
-	for (let top = 0, i = 0, rowIdx = 0; rowIdx < rows.length; rowIdx++) {
+	const heights = pageHeightList();
+	const spacing = store.option.scrollMode.spacing * 7;
+	for (let top = 0, rowIdx = 0; rowIdx < rows.length; rowIdx++) {
 		const row = rows[rowIdx];
-		for (let col = 0; col < row.length; col++) list[i + col] = top;
-		i += row.length;
-		top += pageHeightList()[rowIdx] + store.option.scrollMode.spacing * 7;
+		const end = tops.length + row.length;
+		while (tops.length < end) tops.push(top);
+		const step = heights[rowIdx] + spacing;
+		if (!(step >= 0)) ordered = false;
+		top += step;
 	}
-	return list;
+	return {
+		tops,
+		ordered
+	};
 });
+const pageTopList = () => pageOffsets().tops;
 /** 卷轴模式下漫画流的总高度 */
 const contentHeight = helper.createRootMemo(() => {
 	if (!isScrollMode()) return 0;
@@ -4012,9 +4024,20 @@ const getPageTop = (index) => {
 };
 /** 找到卷轴模式下指定高度上显示的页面 */
 const findTopPage = (top, initIndex = 0) => {
-	if (top > contentHeight()) return pageTopList().length - 1;
-	for (let i = initIndex; i < pageTopList().length; i++) if (pageTopList()[i] > top) return i === 0 ? 0 : i - 1;
-	return pageTopList().length - 1;
+	const { tops, ordered } = pageOffsets();
+	if (tops.length === 0 || top > contentHeight()) return tops.length - 1;
+	if (!ordered) {
+		for (let i = initIndex; i < tops.length; i++) if (tops[i] > top) return Math.max(0, i - 1);
+		return tops.length - 1;
+	}
+	let start = Math.max(0, Math.min(initIndex, tops.length));
+	let end = tops.length;
+	while (start < end) {
+		const mid = Math.floor((start + end) / 2);
+		if (tops[mid] > top) end = mid;
+		else start = mid + 1;
+	}
+	return Math.max(0, start - 1);
 };
 //#endregion
 //#region src/components/Manga/actions/memo/scroll.ts
@@ -4098,6 +4121,20 @@ const handleEndTurnPage = withOptionalState((dir, state) => {
 });
 //#endregion
 //#region src/components/Manga/actions/imageLoad/state.ts
+const originalBytes = /* @__PURE__ */ new WeakMap();
+const rememberOriginalBytes = (img, url, blob) => {
+	originalBytes.set(solid_js_store.unwrap(img), {
+		url,
+		blob
+	});
+};
+const getOriginalBytes = (img) => {
+	const original = originalBytes.get(solid_js_store.unwrap(img));
+	return original?.url === img.blobUrl ? original?.blob : void 0;
+};
+const forgetOriginalBytes = (img) => {
+	originalBytes.delete(solid_js_store.unwrap(img));
+};
 /** 图片加载管理器的持久状态 */
 const loadState = {
 	/** 图片上次加载出错的时间，用于退避重试 */
@@ -4108,13 +4145,15 @@ const loadState = {
 	waitUrlImgNum: 0,
 	/** 当前 loadType === 'loading' 的图片 url 集合 */
 	loadingUrlSet: new helper.ReactiveSet(),
-	/** 存放正在使用「图像识别」功能特殊下载的图片 url 所对应的 AbortController */
+	/** 正在下载到 Blob 的原图 */
 	abortMap: /* @__PURE__ */ new Map()
 };
 const setLoadingUrlSet = (urls) => {
+	const current = loadState.loadingUrlSet;
+	if (current.size === urls.size && [...urls].every((url) => current.has(url))) return;
 	solid_js.batch(() => {
-		loadState.loadingUrlSet.clear();
-		for (const url of urls) loadState.loadingUrlSet.add(url);
+		current.clear();
+		for (const url of urls) current.add(url);
 	});
 };
 /** 在 \`store.imgList\` 或 \`store.imgMap\` 被修改后，进行完整的状态更新 */
@@ -4133,6 +4172,686 @@ const syncImgLoadState = (state) => {
 	loadState.waitUrlImgNum = waitNum;
 	setLoadingUrlSet(nextLoading);
 };
+//#endregion
+//#region src/components/Manga/actions/chainner/client.ts
+const privateIPv4 = (hostname) => /^(?:10\\.\\d+|172\\.(?:1[6-9]|2\\d|3[01])|192\\.168)\\.\\d+\\.\\d+$/u.test(hostname);
+const isLanBridge = (serverUrl) => {
+	try {
+		const url = new URL(serverUrl);
+		return url.protocol === "http:" && !url.username && !url.password && privateIPv4(url.hostname);
+	} catch {
+		return false;
+	}
+};
+const isColabRelay = (serverUrl) => /^https:\\/\\/script\\.google\\.com\\/macros\\/s\\/[A-Za-z0-9_-]+\\/exec$/u.test(serverUrl.trim());
+const isLocalBridge = (serverUrl) => {
+	try {
+		const url = new URL(serverUrl);
+		return url.protocol === "http:" && !url.username && !url.password && (privateIPv4(url.hostname) || ["127.0.0.1", "localhost"].includes(url.hostname));
+	} catch {
+		return false;
+	}
+};
+var BridgeHttpError = class extends Error {
+	status;
+	constructor(status, message) {
+		super(\`chaiNNer HTTP \${status}: \${message}\`);
+		this.name = "BridgeHttpError";
+		this.status = status;
+	}
+};
+const delay = (signal, milliseconds) => new Promise((resolve, reject) => {
+	const aborted = () => {
+		clearTimeout(timer);
+		reject(new DOMException("Aborted", "AbortError"));
+	};
+	const timer = setTimeout(() => {
+		signal.removeEventListener("abort", aborted);
+		resolve();
+	}, milliseconds);
+	signal.addEventListener("abort", aborted, { once: true });
+	if (signal.aborted) aborted();
+});
+var BridgeClient = class {
+	binaryUpload = false;
+	inlineResult = false;
+	waitForState = false;
+	baseUrl;
+	lan;
+	remote;
+	token;
+	constructor(config) {
+		const url = new URL(config.serverUrl);
+		this.remote = isColabRelay(config.serverUrl);
+		this.lan = isLanBridge(config.serverUrl);
+		if (!this.remote && !isLocalBridge(config.serverUrl)) throw new Error("Use a local HTTP address, a private LAN IPv4 address, or the Google Apps Script /exec URL.");
+		const tokenLength = this.remote ? 32 : 16;
+		if (!this.lan && config.token.length < tokenLength) throw new Error(\`Use an access token of at least \${tokenLength} characters.\`);
+		this.baseUrl = this.remote ? url.href : url.origin;
+		this.token = this.lan ? "" : config.token;
+	}
+	async api(path, details = {}) {
+		const res = await request.request(\`\${this.baseUrl}/v1\${path}\`, {
+			responseType: "json",
+			timeout: 15e3,
+			noTip: true,
+			noCheckCode: true,
+			fetch: false,
+			...this.lan ? { anonymous: true } : {},
+			...details,
+			headers: {
+				...details.headers,
+				...this.token ? { Authorization: \`Bearer \${this.token}\` } : {}
+			}
+		});
+		if (res.status !== 200) {
+			const data = res.response;
+			const message = data instanceof Blob ? await data.text() : JSON.stringify(data || res.responseText);
+			throw new BridgeHttpError(res.status, message);
+		}
+		return res.response;
+	}
+	async relay(action, fields = {}, options = {}) {
+		const { signal, timeout = 15e3 } = options;
+		const res = await request.request(this.baseUrl, {
+			method: "POST",
+			headers: { "Content-Type": "text/plain;charset=UTF-8" },
+			data: JSON.stringify({
+				action,
+				token: this.token,
+				...fields
+			}),
+			responseType: "json",
+			timeout,
+			signal,
+			anonymous: true,
+			noTip: true,
+			noCheckCode: true,
+			fetch: false
+		}).catch((error) => {
+			if (signal?.aborted) throw error;
+			throw new BridgeHttpError(503, "Cannot reach the Colab relay.");
+		});
+		if (res.status !== 200) throw new BridgeHttpError(res.status, "Cannot reach the Colab relay.");
+		const envelope = res.response;
+		if (!envelope || !Number.isInteger(envelope.status)) throw new Error("Check the Apps Script /exec deployment and access settings.");
+		if (envelope.status !== 200) throw new BridgeHttpError(envelope.status, envelope.data?.error ?? "Colab relay error.");
+		return envelope.data;
+	}
+	async status(signal) {
+		const status = this.remote ? await this.relay("status", {}, { signal }) : await this.api("/status", { signal });
+		if (status.protocol !== 1 || !status.fingerprint || this.remote && status.chapter_requests !== true) throw new Error("Unsupported chaiNNer image service.");
+		this.binaryUpload = status.binary_upload === true;
+		this.inlineResult = status.inline_result === true;
+		this.waitForState = !this.remote && status.wait_for_state === true;
+		return status;
+	}
+	async process(imageRequest) {
+		const { source, id, signal, onState, chapterPage } = imageRequest;
+		if (this.remote && !chapterPage) throw new Error("Open a public chapter page to use Colab upscaling.");
+		let blob;
+		if (!this.remote) {
+			blob = imageRequest.sourceBlob;
+			if (!blob) {
+				onState("downloading");
+				blob = await request.downloadImg(source, {
+					signal,
+					noTip: true
+				});
+			}
+		} else if (imageRequest.priority > 0) await delay(signal, 160);
+		signal.throwIfAborted();
+		const form = blob && !this.binaryUpload ? new FormData() : void 0;
+		if (form && blob) {
+			form.append("image", blob, "page");
+			form.append("request_id", id);
+		}
+		const pollInterval = this.remote ? 850 : 300;
+		const deadline = Date.now() + 6e5;
+		let requestStarted = performance.now();
+		let job;
+		while (true) {
+			signal.throwIfAborted();
+			try {
+				onState(this.remote ? "requesting" : "uploading");
+				const { priority } = imageRequest;
+				form?.set("priority", String(priority));
+				const route = form ? "/jobs" : \`/jobs?request_id=\${encodeURIComponent(id)}&priority=\${priority}\`;
+				signal.throwIfAborted();
+				imageRequest.onSending?.();
+				requestStarted = performance.now();
+				job = this.remote ? await this.relay("submit", {
+					id,
+					priority,
+					...chapterPage
+				}, { signal }) : await this.api(route, {
+					method: "POST",
+					data: form ?? blob,
+					headers: form ? {} : { "Content-Type": "application/octet-stream" },
+					timeout: 6e4,
+					signal
+				});
+				imageRequest.onSubmitted?.(priority);
+				break;
+			} catch (error) {
+				if (!(error instanceof BridgeHttpError) || ![429, 503].includes(error.status) || Date.now() >= deadline) throw error;
+				onState("queued");
+				await delay(signal, pollInterval);
+			}
+		}
+		while (job.state !== "ready") {
+			signal.throwIfAborted();
+			onState(job.state);
+			if (job.state === "failed" || job.state === "cancelled") throw new Error(job.error || job.state);
+			if (Date.now() > deadline) throw new Error("chaiNNer job timed out.");
+			const previous = job.state;
+			if (!this.waitForState) {
+				const remaining = pollInterval - (performance.now() - requestStarted);
+				if (remaining > 0) await delay(signal, remaining);
+			}
+			signal.throwIfAborted();
+			requestStarted = performance.now();
+			job = this.remote ? await this.relay(this.inlineResult ? "poll" : "job", { id }, { signal }) : await this.api(\`/jobs/\${id}\${this.waitForState ? \`?wait_while=\${previous}\` : ""}\`, { signal });
+			if (this.waitForState && job.state === previous) {
+				const backoff = 150 - (performance.now() - requestStarted);
+				if (backoff > 0) await delay(signal, backoff);
+			}
+		}
+		onState("receiving");
+		if (this.remote) {
+			const { image, mime } = job.image ? job : await this.relay("result", { id }, {
+				signal,
+				timeout: 6e4
+			});
+			if (mime !== "image/webp" || !image) throw new Error("Invalid Colab image result.");
+			const bytesType = Uint8Array;
+			if (bytesType.fromBase64) return new Blob([bytesType.fromBase64(image)], { type: mime });
+			const decoded = atob(image);
+			const bytes = new Uint8Array(decoded.length);
+			for (let i = 0; i < decoded.length; i++) bytes[i] = decoded.codePointAt(i) ?? 0;
+			return new Blob([bytes], { type: mime });
+		}
+		return await this.api(\`/jobs/\${id}/result\`, {
+			responseType: "blob",
+			timeout: 6e4,
+			signal
+		});
+	}
+	cancel(id) {
+		return this.remote ? this.relay("cancel", { id }) : this.api(\`/jobs/\${id}\`, { method: "DELETE" });
+	}
+	reprioritize(id, priority) {
+		if (this.remote) return this.relay("priority", {
+			id,
+			priority
+		});
+		return this.api(\`/jobs/\${id}/priority\`, {
+			method: "POST",
+			data: JSON.stringify({ priority })
+		});
+	}
+	clearCache() {
+		return this.remote ? this.relay("clear") : this.api("/cache", { method: "DELETE" });
+	}
+};
+//#endregion
+//#region src/components/Manga/actions/chainner/progress.ts
+const chainnerImageSource = (img) => img.translationType === "show" && img.translationUrl ? img.translationUrl : img.src;
+/** Track completed work without retaining high-resolution images in memory. */
+const chainnerImageProgress = (img) => {
+	const source = chainnerImageSource(img);
+	if (source === img.src ? img.chainnerOriginalDone : img.chainnerTranslatedDoneSource === source) return "ready";
+	return img.chainnerProgress?.source === source ? img.chainnerProgress.state : void 0;
+};
+const clearChainnerProgress = (img) => {
+	img.chainnerOriginalDone = void 0;
+	img.chainnerTranslatedDoneSource = void 0;
+	img.chainnerProgress = void 0;
+};
+//#endregion
+//#region src/components/Manga/actions/chainner/queue.ts
+const readingWindow = (visible, count, ahead) => {
+	const current = visible.filter((i) => i >= 0 && i < count);
+	if (current.length === 0 && count > 0) current.push(0);
+	const last = Math.max(0, ...current);
+	return [...current, ...Array.from({ length: Number.isFinite(ahead) ? Math.max(0, Math.min(8, Math.floor(ahead))) : 2 }, (_, i) => last + i + 1).filter((i) => i < count)];
+};
+const inputSource = (target) => target.downloadSource ?? target.source;
+const matchesInput = (saved, current) => {
+	const previousPage = saved.chapterPage;
+	const currentPage = current.chapterPage;
+	if (previousPage || currentPage) return saved.source === current.source && previousPage?.chapter === currentPage?.chapter && previousPage?.page === currentPage?.page && previousPage?.pageCount === currentPage?.pageCount;
+	const source = inputSource(current);
+	return saved.source === source || saved.downloadSource === source;
+};
+const NEARBY_RESULT_BYTES = 33554432;
+var ReadingQueue = class {
+	desired = /* @__PURE__ */ new Map();
+	tasks = /* @__PURE__ */ new Map();
+	results = /* @__PURE__ */ new Map();
+	attempted = /* @__PURE__ */ new Set();
+	processor;
+	preloadLimit;
+	onResult;
+	onState;
+	onError;
+	objectUrls;
+	constructor(options) {
+		this.processor = options.processor;
+		this.preloadLimit = options.preloadLimit ?? 2;
+		this.onResult = options.onResult;
+		this.onState = options.onState;
+		this.onError = options.onError;
+		this.objectUrls = options.objectUrls ?? {
+			create: (blob) => URL.createObjectURL(blob),
+			revoke: (url) => URL.revokeObjectURL(url)
+		};
+	}
+	async syncPriority(task) {
+		if (task.updating || task.submittedPriority === void 0 || task.submittedPriority === task.priority) return;
+		task.updating = true;
+		try {
+			while (!task.controller.signal.aborted && task.submittedPriority !== task.priority) {
+				const { priority } = task;
+				await this.processor.reprioritize(task.id, priority);
+				task.submittedPriority = priority;
+			}
+		} catch {} finally {
+			task.updating = false;
+			if (!task.controller.signal.aborted && task.priority === 0 && task.submittedPriority === 0) this.startDesired();
+		}
+	}
+	release(task) {
+		if (!task.sent || task.releasing) return;
+		task.releasing = true;
+		this.processor.cancel(task.id).catch(() => this.processor.cancel(task.id)).catch(() => {});
+	}
+	reconcile(targets, retainUrls, nearbySources) {
+		this.desired = new Map(targets.map((target) => [target.key, target]));
+		for (const [key, task] of this.tasks) {
+			const target = this.desired.get(key);
+			if (!target || !matchesInput(task.target, target)) {
+				this.onState(task.target, "cancelled");
+				task.controller.abort();
+				this.release(task);
+				this.tasks.delete(key);
+				this.attempted.delete(key);
+			} else if (task.priority !== target.priority) {
+				task.priority = target.priority;
+				this.syncPriority(task);
+			}
+		}
+		const keepNearby = /* @__PURE__ */ new Set();
+		let remaining = NEARBY_RESULT_BYTES;
+		for (const [key, source] of nearbySources ?? []) {
+			const result = this.results.get(key);
+			if (result && result.bytes <= remaining && matchesInput(result.target, source)) {
+				keepNearby.add(key);
+				remaining -= result.bytes;
+				if (keepNearby.size === 2) break;
+			}
+		}
+		for (const [key, result] of this.results) {
+			const target = this.desired.get(key);
+			if (target && matchesInput(result.target, target)) {
+				result.detached = false;
+				continue;
+			}
+			if (!target && retainUrls.has(result.target.url) && key.endsWith("\\0original")) continue;
+			if (keepNearby.has(key)) {
+				if (!result.detached) this.onResult(result.target, void 0);
+				result.detached = true;
+				continue;
+			}
+			if (!result.detached) this.onResult(result.target, void 0);
+			this.objectUrls.revoke(result.url);
+			this.results.delete(key);
+			this.attempted.delete(key);
+		}
+		for (const key of this.attempted) if (!this.desired.has(key) && !this.results.has(key)) this.attempted.delete(key);
+		for (const target of targets) {
+			const result = this.results.get(target.key);
+			if (result) this.onResult(target, result.url);
+		}
+		this.startDesired();
+	}
+	startDesired() {
+		for (const target of this.desired.values()) if (target.priority === 0) this.start(target);
+		const running = [...this.tasks.values()];
+		if (running.some((t) => t.priority === 0 && t.submittedPriority !== 0)) return;
+		let available = this.preloadLimit - running.filter((t) => t.priority > 0).length;
+		for (const target of this.desired.values()) {
+			if (available <= 0) break;
+			if (target.priority > 0 && this.start(target)) available -= 1;
+		}
+	}
+	start(target) {
+		if (this.results.has(target.key) || this.attempted.has(target.key)) return false;
+		this.attempted.add(target.key);
+		const id = crypto.randomUUID();
+		const controller = new AbortController();
+		const task = {
+			id,
+			controller,
+			priority: target.priority,
+			updating: false,
+			sent: false,
+			releasing: false,
+			target
+		};
+		this.tasks.set(target.key, task);
+		this.onState(target, "queued");
+		this.processor.process({
+			source: inputSource(target),
+			sourceBlob: target.sourceBlob,
+			chapterPage: target.chapterPage,
+			id,
+			get priority() {
+				return task.priority;
+			},
+			onSending: () => {
+				task.sent = true;
+			},
+			onSubmitted: (priority) => {
+				if (this.tasks.get(target.key) !== task) return;
+				task.submittedPriority = priority;
+				this.syncPriority(task);
+				this.startDesired();
+			},
+			signal: controller.signal,
+			onState: (state) => {
+				if (this.tasks.get(target.key) === task) this.onState(target, state);
+			}
+		}).then((blob) => {
+			if (controller.signal.aborted || this.tasks.get(target.key) !== task || !this.desired.has(target.key)) return;
+			const url = this.objectUrls.create(blob);
+			this.results.set(target.key, {
+				url,
+				target,
+				bytes: blob.size,
+				detached: false
+			});
+			this.onResult(target, url);
+			return this.onState(target, "ready");
+		}).catch((error) => {
+			if (!controller.signal.aborted && this.tasks.get(target.key) === task) this.onError(target, error);
+		}).finally(() => {
+			this.release(task);
+			if (this.tasks.get(target.key) !== task) return;
+			this.tasks.delete(target.key);
+			this.startDesired();
+		});
+		return true;
+	}
+	dispose() {
+		this.reconcile([], /* @__PURE__ */ new Set());
+		this.attempted.clear();
+	}
+};
+//#endregion
+//#region src/components/Manga/actions/chainner/index.ts
+const [chainnerReaderVisible, setChainnerReaderVisible] = solid_js.createSignal(false);
+const canUseChainner = () => !store.isMobile || typeof GM_xmlhttpRequest === "function";
+const chainnerEnabled = () => canUseChainner() && store.option.imgRecognition.upscale && store.option.upscaleProvider === "chainner";
+const isChainnerUpscale = () => chainnerReaderVisible() && chainnerEnabled();
+const shouldShareChainnerOriginal = () => chainnerEnabled() && isLocalBridge(store.option.chainner.serverUrl);
+const variant = (img) => img.translationType === "show" && img.translationUrl ? img.translationUrl : "original";
+const chainnerImageUrl = (img) => {
+	if (!isChainnerUpscale()) return;
+	const version = variant(img);
+	if (version === "original") return img.chainnerOriginalUrl;
+	return img.chainnerTranslatedSource === version ? img.chainnerTranslatedUrl : void 0;
+};
+let client;
+let queue;
+let fingerprint = "";
+let completionVersion = "";
+let configuration = "";
+let generation = 0;
+let heartbeat;
+let reconnect;
+let targets = [];
+let retainUrls = /* @__PURE__ */ new Set();
+let nearbySources = /* @__PURE__ */ new Map();
+const [retryVersion, setRetryVersion] = solid_js.createSignal(0);
+const [chainnerConnection, setChainnerConnection] = solid_js.createSignal("");
+const updateImage = (target, url) => {
+	if (!store.imgMap[target.url]) return;
+	if (target.key.endsWith("\\0original")) setState("imgMap", target.url, {
+		chainnerOriginalUrl: url,
+		...url ? { chainnerOriginalDone: true } : {},
+		...url ? {} : { chainnerMessage: void 0 }
+	});
+	else if (url || store.imgMap[target.url].chainnerTranslatedSource === target.source) setState("imgMap", target.url, {
+		chainnerTranslatedUrl: url,
+		chainnerTranslatedSource: url ? target.source : void 0,
+		...url ? { chainnerTranslatedDoneSource: target.source } : {},
+		...url ? {} : { chainnerMessage: void 0 }
+	});
+};
+const makeQueue = (processor) => new ReadingQueue({
+	processor,
+	preloadLimit: processor.remote ? 1 : 2,
+	onResult: updateImage,
+	onState: (target, state) => {
+		if (store.imgMap[target.url]) setState("imgMap", target.url, {
+			chainnerMessage: state === "cancelled" ? void 0 : helper.t(\`chainner.\${state}\`),
+			chainnerProgress: state === "cancelled" ? void 0 : {
+				source: target.source,
+				state: state === "ready" ? "ready" : "loading"
+			}
+		});
+	},
+	onError: (target, error) => {
+		helper.log.error("chaiNNer image request failed", error);
+		if (store.imgMap[target.url]) setState("imgMap", target.url, {
+			chainnerMessage: \`\${helper.t("chainner.failed")}: \${error.message}\`,
+			chainnerProgress: {
+				source: target.source,
+				state: "error"
+			}
+		});
+	}
+});
+const stop = () => {
+	generation += 1;
+	if (heartbeat) clearInterval(heartbeat);
+	if (reconnect) clearTimeout(reconnect);
+	heartbeat = void 0;
+	reconnect = void 0;
+	queue?.dispose();
+	setState((state) => {
+		for (const img of Object.values(state.imgMap)) {
+			img.chainnerMessage = void 0;
+			img.chainnerProgress = void 0;
+		}
+	});
+	queue = void 0;
+	client = void 0;
+	fingerprint = "";
+};
+const syncCompletionVersion = (processor, next) => {
+	const version = JSON.stringify([processor.baseUrl, next]);
+	if (completionVersion === version) return;
+	setState((state) => {
+		for (const img of Object.values(state.imgMap)) clearChainnerProgress(img);
+	});
+	completionVersion = version;
+};
+window.addEventListener("pagehide", () => {
+	configuration = "";
+	stop();
+});
+window.addEventListener("pageshow", (event) => {
+	if (event.persisted) retryChainner();
+});
+const retryRemoteConnection = (key, error) => {
+	if (!isColabRelay(store.option.chainner.serverUrl) || !(error instanceof BridgeHttpError) || ![429, 503].includes(error.status)) return;
+	reconnect = setTimeout(() => {
+		if (configuration === key && isChainnerUpscale()) start(key);
+	}, 1e4);
+};
+const start = async (key) => {
+	stop();
+	const current = generation;
+	setChainnerConnection(helper.t("chainner.connecting"));
+	try {
+		const processor = new BridgeClient(store.option.chainner);
+		const status = await processor.status();
+		if (current !== generation || configuration !== key) return;
+		client = processor;
+		({fingerprint} = status);
+		syncCompletionVersion(processor, fingerprint);
+		queue = makeQueue(processor);
+		queue.reconcile(targets, retainUrls, nearbySources);
+		setChainnerConnection(helper.t("chainner.connected"));
+		let checking = false;
+		heartbeat = setInterval(() => {
+			if (checking) return;
+			checking = true;
+			processor.status().then((next) => {
+				if (current !== generation) return;
+				if (next.fingerprint !== fingerprint) {
+					({fingerprint} = next);
+					syncCompletionVersion(processor, fingerprint);
+					queue?.dispose();
+					queue = makeQueue(processor);
+					queue.reconcile(targets, retainUrls, nearbySources);
+				}
+				return setChainnerConnection(helper.t(next.paused ? "chainner.paused" : "chainner.connected"));
+			}).catch((error) => {
+				if (current !== generation) return;
+				stop();
+				setChainnerConnection(\`\${helper.t("chainner.failed")}: \${error.message}\`);
+				retryRemoteConnection(key, error);
+			}).finally(() => {
+				checking = false;
+			});
+		}, processor.remote ? 2e4 : 5e3);
+	} catch (error) {
+		if (current === generation) {
+			setChainnerConnection(\`\${helper.t("chainner.failed")}: \${error.message}\`);
+			retryRemoteConnection(key, error);
+		}
+	}
+};
+const retryChainner = () => setRetryVersion((value) => value + 1);
+const testChainner = async () => {
+	try {
+		await new BridgeClient(store.option.chainner).status();
+		components_Toast.toast.success(helper.t("chainner.connected"));
+		retryChainner();
+	} catch (error) {
+		components_Toast.toast.error(\`\${helper.t("chainner.failed")}: \${error.message}\`);
+	}
+};
+const clearChainnerCache = async () => {
+	try {
+		const processor = client ?? new BridgeClient(store.option.chainner);
+		stop();
+		await processor.clearCache();
+		completionVersion = "";
+		components_Toast.toast.success(helper.t("chainner.cache_cleared"));
+	} catch (error) {
+		components_Toast.toast.error(\`\${helper.t("chainner.failed")}: \${error.message}\`);
+	} finally {
+		retryChainner();
+	}
+};
+helper.createEffectOn(() => {
+	if (!isChainnerUpscale()) return;
+	const config = store.option.chainner;
+	const remote = isColabRelay(config.serverUrl);
+	const chapter = remote ? window.location.href : "";
+	const pageCount = store.imgList.length;
+	const key = JSON.stringify([
+		config.serverUrl,
+		config.token,
+		chapter,
+		retryVersion()
+	]);
+	const visible = store.option.scrollMode.enabled ? [...new Set(store.pageList.slice(store.showRange[0], store.showRange[1] + 1).flat())].filter((index) => index >= 0) : activePage();
+	const current = new Set(visible.filter((index) => index >= 0 && index < pageCount));
+	if (current.size === 0 && pageCount > 0) current.add(0);
+	const indexes = readingWindow([...current], pageCount, config.preload);
+	const lastVisible = Math.max(-1, ...current);
+	const inputFor = (index, url, img) => {
+		const source = variant(img);
+		const original = source === "original";
+		return {
+			original,
+			key: \`\${url}\\0\${source}\`,
+			source: original ? url : source,
+			downloadSource: !remote && original ? img.blobUrl : void 0,
+			chapterPage: remote ? {
+				chapter,
+				page: index + 1,
+				pageCount
+			} : void 0
+		};
+	};
+	const nearby = /* @__PURE__ */ new Map();
+	if (current.size > 0) {
+		const first = Math.min(...current);
+		const last = Math.max(...indexes);
+		for (const i of [
+			first - 1,
+			last + 1,
+			first - 2,
+			last + 2
+		]) {
+			if (i < 0 || i >= pageCount) continue;
+			const url = store.imgList[i];
+			const img = store.imgMap[url];
+			if (!img) continue;
+			const { key: inputKey, original, ...input } = inputFor(i, url, img);
+			if (!remote || original) nearby.set(inputKey, input);
+		}
+	}
+	const retained = /* @__PURE__ */ new Set();
+	const readingTargets = [];
+	for (const index of indexes) {
+		const url = store.imgList[index];
+		const img = store.imgMap[url];
+		if (!img) continue;
+		retained.add(url);
+		const { original, ...input } = inputFor(index, url, img);
+		if (remote ? !original : img.loadType !== "loaded" || img.translationType === "wait") continue;
+		readingTargets.push({
+			...input,
+			url,
+			priority: current.has(index) ? 0 : index - lastVisible,
+			sourceBlob: !remote && original ? getOriginalBytes(img) : void 0
+		});
+	}
+	return {
+		key,
+		nearby,
+		retained,
+		readingTargets
+	};
+}, (reading) => {
+	if (!reading?.retained.size) {
+		if (configuration) {
+			configuration = "";
+			targets = [];
+			retainUrls.clear();
+			nearbySources.clear();
+			stop();
+			setChainnerConnection("");
+		}
+		return;
+	}
+	const { key } = reading;
+	retainUrls = reading.retained;
+	nearbySources = reading.nearby;
+	targets = reading.readingTargets;
+	if (configuration === key) queue?.reconcile(targets, retainUrls, nearbySources);
+	else {
+		configuration = key;
+		start(key);
+	}
+});
 //#endregion
 //#region src/components/Manga/actions/imageType.ts
 const isWideType = (type) => type === "wide" || type === "long";
@@ -4282,18 +5001,17 @@ const getAbreastColumnImg = (column, img) => {
 	const { columns } = abreastArea();
 	return columns[helper.clamp(0, column, columns.length - 1)]?.at(img) ?? 0;
 };
+const setRanges = (state, showRange, renderRange) => {
+	if (state.showRange[0] !== showRange[0] || state.showRange[1] !== showRange[1]) state.showRange = showRange;
+	if (state.renderRange[0] !== renderRange[0] || state.renderRange[1] !== renderRange[1]) state.renderRange = renderRange;
+};
 /** 计算显示页面 */
 const updateShowRange = (state) => {
-	if (scrollLength() === 0) {
-		state.showRange = [0, 0];
-		state.renderRange = state.showRange;
-	} else if (!state.option.scrollMode.enabled) {
-		state.showRange = [state.activePageIndex, state.activePageIndex];
-		state.renderRange = [helper.clamp(0, state.activePageIndex - 1, state.pageList.length - 1), helper.clamp(0, state.activePageIndex + 1, state.pageList.length - 1)];
-	} else if (state.option.scrollMode.abreastMode) {
+	if (scrollLength() === 0) setRanges(state, [0, 0], [0, 0]);
+	else if (!state.option.scrollMode.enabled) setRanges(state, [state.activePageIndex, state.activePageIndex], [helper.clamp(0, state.activePageIndex - 1, state.pageList.length - 1), helper.clamp(0, state.activePageIndex + 1, state.pageList.length - 1)]);
+	else if (state.option.scrollMode.abreastMode) {
 		const { start, end } = abreastShowColumn();
-		state.showRange = [getAbreastColumnImg(start, 0), getAbreastColumnImg(end, -1)];
-		state.renderRange = [getAbreastColumnImg(start - 2, 0), getAbreastColumnImg(end + 2, -1)];
+		setRanges(state, [getAbreastColumnImg(start, 0), getAbreastColumnImg(end, -1)], [getAbreastColumnImg(start - 2, 0), getAbreastColumnImg(end + 2, -1)]);
 	} else {
 		const top = scrollTop();
 		const bottom = scrollTop() + state.rootSize.height;
@@ -4303,10 +5021,10 @@ const updateShowRange = (state) => {
 		const topImg = findTopPage(top, renderTopImg);
 		const bottomImg = findTopPage(bottom, topImg);
 		const renderBottomImg = findTopPage(rednerBottom, bottomImg);
-		state.showRange = [topImg, bottomImg];
-		state.renderRange = [renderTopImg, renderBottomImg];
+		setRanges(state, [topImg, bottomImg], [renderTopImg, renderBottomImg]);
 	}
 };
+const updateRangeOnScroll = helper.throttle(() => setState(updateShowRange));
 helper.createEffectOn([
 	scrollLength,
 	() => store.option.scrollMode.enabled,
@@ -4315,7 +5033,10 @@ helper.createEffectOn([
 	() => store.rootSize,
 	abreastShowColumn,
 	scrollTop
-], helper.throttle(() => setState(updateShowRange)));
+], ([, scrollMode]) => {
+	if (scrollMode) updateRangeOnScroll();
+	else setState(updateShowRange);
+});
 /** 获取指定范围内页面所包含的图片 */
 const getRangeImgList = (range) => {
 	let list;
@@ -4333,7 +5054,7 @@ const getRangeImgList = (range) => {
 const renderImgList = helper.createRootMemo(() => getRangeImgList(store.renderRange));
 const showImgList = helper.createRootMemo(() => getRangeImgList(store.showRange));
 /** 更新每张图片在 store 中的显示状态 */
-helper.createEffectOn(() => store.renderRange, () => {
+helper.createEffectOn(() => {
 	const newState = {};
 	for (let [i] = store.renderRange; i <= store.renderRange[1]; i++) {
 		const page = store.pageList[i];
@@ -4345,8 +5066,8 @@ helper.createEffectOn(() => store.renderRange, () => {
 			newState[b] = 1;
 		}
 	}
-	setState("imgShowState", solid_js_store.reconcile(newState));
-});
+	return newState;
+}, (newState) => setState("imgShowState", solid_js_store.reconcile(newState)));
 helper.createEffectOn([() => store.showRange, () => store.option.scrollMode.enabled], ([[firstPage], isScrollMode]) => isScrollMode && setState("activePageIndex", firstPage ?? 0));
 helper.createEffectOn(showImgList, (showImgs) => {
 	if (showImgs.size === 0) return;
@@ -4376,6 +5097,14 @@ const resetPage = (state, animation = false) => {
 };
 //#endregion
 //#region src/components/Manga/actions/imageLoad/scheduler.ts
+const canShareOriginal = (src) => {
+	try {
+		const { protocol } = new URL(src, document.baseURI);
+		return protocol === "http:" || protocol === "https:";
+	} catch {
+		return false;
+	}
+};
 /** 获取指定页数下的头/尾图片 */
 const getPageImg = (pageNum, imgType) => {
 	const page = store.pageList[pageNum].filter((i) => i !== -1);
@@ -4442,6 +5171,7 @@ const updateImgLoadType = helper.singleThreaded(() => {
 	if (store.showRange[0] < 0 || loadState.unloadedUrlSet.size === 0 && loadState.waitUrlImgNum === 0) return;
 	const { loadImgList, waitUrlImgs } = planLoadBatch();
 	store.prop.onWaitUrlImgs?.(waitUrlImgs, imgList());
+	const shareOriginal = !store.option.imgRecognition.enabled && shouldShareChainnerOriginal();
 	setState((state) => {
 		for (const url of /* @__PURE__ */ new Set([...loadState.loadingUrlSet, ...loadImgList])) {
 			const img = state.imgMap[url];
@@ -4449,6 +5179,7 @@ const updateImgLoadType = helper.singleThreaded(() => {
 			if (loadImgList.has(url)) {
 				if (img.loadType !== "loading") {
 					img.loadType = "loading";
+					if (img.originalLoad !== "browser") img.originalLoad = shareOriginal && !img.blobUrl && canShareOriginal(url) ? "shared" : void 0;
 					if (!store.option.imgRecognition.enabled && img.width === void 0) setTimeout(checkImgSize, 0, img.src);
 				}
 			} else if (img.loadType === "loading") img.loadType = "wait";
@@ -4458,6 +5189,7 @@ const updateImgLoadType = helper.singleThreaded(() => {
 });
 helper.createEffectOn([
 	preloadNum,
+	() => store.showRange,
 	renderImgList,
 	() => store.imgMap,
 	() => store.option.alwaysLoadAllImg
@@ -4754,7 +5486,7 @@ var Cotrans = class Cotrans extends TranslationTask {
 /** 获取 API 基础 URL，优先使用自定义地址 */
 const apiUrl = () => store.option.translation.mit?.localUrl?.replace(/\\/$/u, "") || "http://127.0.0.1:5003";
 /** ngrok 代理需要的特殊请求头 */
-const headers$1 = helper.createRootMemo(() => {
+const headers = helper.createRootMemo(() => {
 	if (apiUrl().includes(".ngrok-free.")) return { "ngrok-skip-browser-warning": "69420" };
 });
 /**
@@ -4767,7 +5499,7 @@ const api = (url, details, retryNum = 0) => request.request(\`\${apiUrl()}\${url
 	...details,
 	headers: {
 		...details?.headers,
-		...headers$1()
+		...headers()
 	}
 }, retryNum);
 //#endregion
@@ -4840,14 +5572,14 @@ var MIT = class MIT extends TranslationTask {
 			if (errorNum > 5) throw new Error(helper.t("translation.tip.check_img_status_failed"), { cause: error });
 			errorNum += 1;
 		}
-		const res = await this.download(\`\${apiUrl()}/result/\${task_id}\`, { headers: headers$1() });
+		const res = await this.download(\`\${apiUrl()}/result/\${task_id}\`, { headers: headers() });
 		return URL.createObjectURL(res);
 	}
 	/** 新版 API：通过流式接口上传 */
 	async uploadByStream(blob) {
 		const res = await fetch(\`\${apiUrl()}/translate/with-form/image/stream\`, {
 			method: "POST",
-			headers: headers$1(),
+			headers: headers(),
 			body: MIT.createFormData(blob, false)
 		});
 		if (res.status !== 200 || !res.body) throw new Error(helper.t("translation.status.error"));
@@ -5480,51 +6212,97 @@ helper.createEffectOn(showImgList, helper.debounce((list) => {
 	if (loadState.imgErrorMap.size === 0) return;
 	for (const i of list) reloadImg(getImg(i).src);
 }, 500), { defer: true });
-const timeoutAbort = (url) => {
-	if (!loadState.abortMap.has(url)) return;
-	loadState.abortMap.get(url).abort();
-	loadState.abortMap.delete(url);
-	handleImgError(url);
+const loadWithBrowser = (url) => {
+	const img = store.imgMap[url];
+	if (img?.originalLoad !== "shared") return;
+	if (img.blobUrl) URL.revokeObjectURL(img.blobUrl);
+	forgetOriginalBytes(img);
+	solid_js.batch(() => {
+		loadState.unloadedUrlSet.add(url);
+		loadState.loadingUrlSet.add(url);
+		setState("imgMap", url, {
+			blobUrl: void 0,
+			loadType: "loading",
+			originalLoad: "browser",
+			progress: void 0
+		});
+	});
 };
-helper.createEffectOn(() => new Set(loadState.loadingUrlSet), (downImgList, prevImgList) => {
-	if (!store.option.imgRecognition.enabled) return;
-	if (prevImgList) for (const url of prevImgList) {
-		if (downImgList.has(url) || !loadState.abortMap.has(url)) continue;
-		loadState.abortMap.get(url)?.abort();
+const handleSharedOriginalError = (url, element) => {
+	const img = store.imgMap[url];
+	if (!element.isConnected || img?.originalLoad !== "shared" || img.blobUrl !== element.src) return false;
+	loadWithBrowser(url);
+	return true;
+};
+const downloadOriginal = async (url) => {
+	const img = store.imgMap[url];
+	const task = {
+		img,
+		controller: new AbortController()
+	};
+	const { signal } = task.controller;
+	const finish = () => {
+		if (loadState.abortMap.get(url) !== task) return false;
 		loadState.abortMap.delete(url);
-		helper.log(\`中断下载 \${url}\`);
-	}
-	for (const url of downImgList) {
-		if (loadState.abortMap.has(url) || store.imgMap[url].blobUrl) continue;
-		const controller = new AbortController();
-		const handleTimeout = helper.debounce(() => timeoutAbort(url), 3e3);
-		controller.signal.addEventListener("abort", handleTimeout.clear);
-		loadState.abortMap.set(url, controller);
-		handleTimeout();
-		request.request(url, {
-			responseType: "blob",
-			retryFetch: true,
-			signal: controller.signal,
+		timeout.clear();
+		return store.imgMap[url] === img;
+	};
+	const failed = () => {
+		if (!finish()) return;
+		task.controller.abort();
+		if (img.originalLoad === "shared") loadWithBrowser(url);
+		else handleImgError(url);
+	};
+	const timeout = helper.debounce(failed, 3e3);
+	signal.addEventListener("abort", timeout.clear, { once: true });
+	loadState.abortMap.set(url, task);
+	timeout();
+	let blob;
+	try {
+		blob = await request.downloadImg(url, {
+			signal,
 			timeout: 0,
 			noTip: true,
-			headers: request.downloadImgHeaders,
-			onerror: () => handleImgError(url),
 			onprogress({ loaded, total }) {
-				if (!Reflect.has(store.imgMap, url)) return;
-				setState("imgMap", url, "progress", loaded / total * 100);
-				handleTimeout();
-			},
-			onload({ response }) {
-				loadState.abortMap.delete(url);
-				if (!Reflect.has(store.imgMap, url)) return;
-				setState("imgMap", url, {
-					blobUrl: URL.createObjectURL(response),
-					progress: void 0
-				});
-				handleImgLoaded(url);
+				if (loadState.abortMap.get(url) !== task || store.imgMap[url] !== img) return;
+				if (total > 0) setState("imgMap", url, "progress", loaded / total * 100);
+				timeout();
 			}
 		});
+		if (!blob?.size || blob.type.startsWith("text/html")) {
+			failed();
+			return;
+		}
+	} catch {
+		failed();
+		return;
 	}
+	if (!finish()) return;
+	const blobUrl = URL.createObjectURL(blob);
+	rememberOriginalBytes(img, blobUrl, blob);
+	solid_js.batch(() => {
+		setState("imgMap", url, {
+			blobUrl,
+			progress: void 0
+		});
+		handleImgLoaded(url);
+	});
+};
+helper.createEffectOn(() => {
+	const recognition = store.option.imgRecognition.enabled;
+	const downloads = /* @__PURE__ */ new Set();
+	for (const url of loadState.loadingUrlSet) {
+		const img = store.imgMap[url];
+		if (img && !img.blobUrl && img.originalLoad !== "browser" && (recognition || img.originalLoad === "shared")) downloads.add(url);
+	}
+	return downloads;
+}, (downloads) => {
+	for (const [url, task] of loadState.abortMap) {
+		if (downloads.has(url) && store.imgMap[url] === task.img) continue;
+		loadState.abortMap.delete(url);
+		task.controller.abort();
+	}
+	for (const url of downloads) if (!loadState.abortMap.has(url)) downloadOriginal(url);
 });
 //#endregion
 //#region src/components/Manga/actions/zoom.ts
@@ -6410,584 +7188,6 @@ const initWorker = helper.once(() => {
 	worker_ImageUpscale.default.setMainFn(comlink.default.proxy(mainFn), Object.keys(mainFn));
 });
 //#endregion
-//#region src/components/Manga/actions/chainner/client.ts
-const privateIPv4 = (hostname) => /^(?:10\\.\\d+|172\\.(?:1[6-9]|2\\d|3[01])|192\\.168)\\.\\d+\\.\\d+$/u.test(hostname);
-const isLanBridge = (serverUrl) => {
-	try {
-		const url = new URL(serverUrl);
-		return url.protocol === "http:" && !url.username && !url.password && privateIPv4(url.hostname);
-	} catch {
-		return false;
-	}
-};
-const isColabRelay = (serverUrl) => /^https:\\/\\/script\\.google\\.com\\/macros\\/s\\/[A-Za-z0-9_-]+\\/exec$/u.test(serverUrl.trim());
-var BridgeHttpError = class extends Error {
-	status;
-	constructor(status, message) {
-		super(\`chaiNNer HTTP \${status}: \${message}\`);
-		this.name = "BridgeHttpError";
-		this.status = status;
-	}
-};
-const delay = (signal, milliseconds) => new Promise((resolve, reject) => {
-	const aborted = () => {
-		clearTimeout(timer);
-		reject(new DOMException("Aborted", "AbortError"));
-	};
-	const timer = setTimeout(() => {
-		signal.removeEventListener("abort", aborted);
-		resolve();
-	}, milliseconds);
-	signal.addEventListener("abort", aborted, { once: true });
-	if (signal.aborted) aborted();
-});
-var BridgeClient = class {
-	binaryUpload = false;
-	inlineResult = false;
-	waitForState = false;
-	baseUrl;
-	lan;
-	remote;
-	token;
-	constructor(config) {
-		const url = new URL(config.serverUrl);
-		this.remote = isColabRelay(config.serverUrl);
-		this.lan = isLanBridge(config.serverUrl);
-		if (!this.remote && (url.protocol !== "http:" || url.username || url.password || !this.lan && !["127.0.0.1", "localhost"].includes(url.hostname))) throw new Error("Use a local HTTP address, a private LAN IPv4 address, or the Google Apps Script /exec URL.");
-		const tokenLength = this.remote ? 32 : 16;
-		if (!this.lan && config.token.length < tokenLength) throw new Error(\`Use an access token of at least \${tokenLength} characters.\`);
-		this.baseUrl = this.remote ? url.href : url.origin;
-		this.token = this.lan ? "" : config.token;
-	}
-	async api(path, details = {}) {
-		const res = await request.request(\`\${this.baseUrl}/v1\${path}\`, {
-			responseType: "json",
-			timeout: 15e3,
-			noTip: true,
-			noCheckCode: true,
-			fetch: false,
-			...this.lan ? { anonymous: true } : {},
-			...details,
-			headers: {
-				...details.headers,
-				...this.token ? { Authorization: \`Bearer \${this.token}\` } : {}
-			}
-		});
-		if (res.status !== 200) {
-			const data = res.response;
-			const message = data instanceof Blob ? await data.text() : JSON.stringify(data || res.responseText);
-			throw new BridgeHttpError(res.status, message);
-		}
-		return res.response;
-	}
-	async relay(action, fields = {}, options = {}) {
-		const { signal, timeout = 15e3 } = options;
-		const res = await request.request(this.baseUrl, {
-			method: "POST",
-			headers: { "Content-Type": "text/plain;charset=UTF-8" },
-			data: JSON.stringify({
-				action,
-				token: this.token,
-				...fields
-			}),
-			responseType: "json",
-			timeout,
-			signal,
-			anonymous: true,
-			noTip: true,
-			noCheckCode: true,
-			fetch: false
-		}).catch((error) => {
-			if (signal?.aborted) throw error;
-			throw new BridgeHttpError(503, "Cannot reach the Colab relay.");
-		});
-		if (res.status !== 200) throw new BridgeHttpError(res.status, "Cannot reach the Colab relay.");
-		const envelope = res.response;
-		if (!envelope || !Number.isInteger(envelope.status)) throw new Error("Check the Apps Script /exec deployment and access settings.");
-		if (envelope.status !== 200) throw new BridgeHttpError(envelope.status, envelope.data?.error ?? "Colab relay error.");
-		return envelope.data;
-	}
-	async status(signal) {
-		const status = this.remote ? await this.relay("status", {}, { signal }) : await this.api("/status", { signal });
-		if (status.protocol !== 1 || !status.fingerprint || this.remote && status.chapter_requests !== true) throw new Error("Unsupported chaiNNer image service.");
-		this.binaryUpload = status.binary_upload === true;
-		this.inlineResult = status.inline_result === true;
-		this.waitForState = this.lan && status.wait_for_state === true;
-		return status;
-	}
-	async process(imageRequest) {
-		const { source, id, signal, onState, chapterPage } = imageRequest;
-		if (this.remote && !chapterPage) throw new Error("Open a public chapter page to use Colab upscaling.");
-		let blob;
-		if (!this.remote) {
-			onState("downloading");
-			blob = await request.downloadImg(source, {
-				signal,
-				noTip: true
-			});
-		} else if (imageRequest.priority > 0) await delay(signal, 160);
-		signal.throwIfAborted();
-		const form = blob && !this.binaryUpload ? new FormData() : void 0;
-		if (form && blob) {
-			form.append("image", blob, "page");
-			form.append("request_id", id);
-		}
-		const pollInterval = this.remote ? 850 : 300;
-		const deadline = Date.now() + 6e5;
-		let job;
-		while (true) {
-			signal.throwIfAborted();
-			try {
-				onState(this.remote ? "requesting" : "uploading");
-				const { priority } = imageRequest;
-				form?.set("priority", String(priority));
-				const route = form ? "/jobs" : \`/jobs?request_id=\${encodeURIComponent(id)}&priority=\${priority}\`;
-				job = this.remote ? await this.relay("submit", {
-					id,
-					priority,
-					...chapterPage
-				}, { signal }) : await this.api(route, {
-					method: "POST",
-					data: form ?? blob,
-					headers: form ? {} : { "Content-Type": "application/octet-stream" },
-					timeout: 6e4,
-					signal
-				});
-				imageRequest.onSubmitted?.(priority);
-				break;
-			} catch (error) {
-				if (!(error instanceof BridgeHttpError) || ![429, 503].includes(error.status) || Date.now() >= deadline) throw error;
-				onState("queued");
-				await delay(signal, pollInterval);
-			}
-		}
-		while (job.state !== "ready") {
-			signal.throwIfAborted();
-			onState(job.state);
-			if (job.state === "failed" || job.state === "cancelled") throw new Error(job.error || job.state);
-			if (Date.now() > deadline) throw new Error("chaiNNer job timed out.");
-			const previous = job.state;
-			if (!this.waitForState) await delay(signal, pollInterval);
-			job = this.remote ? await this.relay(this.inlineResult ? "poll" : "job", { id }, { signal }) : await this.api(\`/jobs/\${id}\${this.waitForState ? \`?wait_while=\${previous}\` : ""}\`, { signal });
-			if (this.waitForState && job.state === previous) await delay(signal, 150);
-		}
-		onState("receiving");
-		if (this.remote) {
-			const { image, mime } = job.image ? job : await this.relay("result", { id }, {
-				signal,
-				timeout: 6e4
-			});
-			if (mime !== "image/webp" || !image) throw new Error("Invalid Colab image result.");
-			const decoded = atob(image);
-			const bytes = new Uint8Array(decoded.length);
-			for (let i = 0; i < decoded.length; i++) bytes[i] = decoded.codePointAt(i) ?? 0;
-			return new Blob([bytes], { type: mime });
-		}
-		return await this.api(\`/jobs/\${id}/result\`, {
-			responseType: "blob",
-			timeout: 6e4,
-			signal
-		});
-	}
-	cancel(id) {
-		return this.remote ? this.relay("cancel", { id }) : this.api(\`/jobs/\${id}\`, { method: "DELETE" });
-	}
-	reprioritize(id, priority) {
-		if (this.remote) return this.relay("priority", {
-			id,
-			priority
-		});
-		return this.api(\`/jobs/\${id}/priority\`, {
-			method: "POST",
-			data: JSON.stringify({ priority })
-		});
-	}
-	clearCache() {
-		return this.remote ? this.relay("clear") : this.api("/cache", { method: "DELETE" });
-	}
-};
-//#endregion
-//#region src/components/Manga/actions/chainner/progress.ts
-const chainnerImageSource = (img) => img.translationType === "show" && img.translationUrl ? img.translationUrl : img.src;
-/** Track completed work without retaining high-resolution images in memory. */
-const chainnerImageProgress = (img) => {
-	const source = chainnerImageSource(img);
-	if (source === img.src ? img.chainnerOriginalDone : img.chainnerTranslatedDoneSource === source) return "ready";
-	return img.chainnerProgress?.source === source ? img.chainnerProgress.state : void 0;
-};
-const clearChainnerProgress = (img) => {
-	img.chainnerOriginalDone = void 0;
-	img.chainnerTranslatedDoneSource = void 0;
-	img.chainnerProgress = void 0;
-};
-//#endregion
-//#region src/components/Manga/actions/chainner/queue.ts
-const readingWindow = (visible, count, ahead) => {
-	const current = visible.filter((i) => i >= 0 && i < count);
-	if (current.length === 0 && count > 0) current.push(0);
-	const last = Math.max(0, ...current);
-	return [...current, ...Array.from({ length: Number.isFinite(ahead) ? Math.max(0, Math.min(8, Math.floor(ahead))) : 2 }, (_, i) => last + i + 1).filter((i) => i < count)];
-};
-var ReadingQueue = class {
-	desired = /* @__PURE__ */ new Map();
-	tasks = /* @__PURE__ */ new Map();
-	results = /* @__PURE__ */ new Map();
-	attempted = /* @__PURE__ */ new Set();
-	processor;
-	prioritizeVisible;
-	onResult;
-	onState;
-	onError;
-	objectUrls;
-	constructor(options) {
-		this.processor = options.processor;
-		this.prioritizeVisible = options.prioritizeVisible ?? false;
-		this.onResult = options.onResult;
-		this.onState = options.onState;
-		this.onError = options.onError;
-		this.objectUrls = options.objectUrls ?? {
-			create: (blob) => URL.createObjectURL(blob),
-			revoke: (url) => URL.revokeObjectURL(url)
-		};
-	}
-	async syncPriority(task) {
-		if (task.updating || task.submittedPriority === void 0) return;
-		task.updating = true;
-		try {
-			while (!task.controller.signal.aborted && task.submittedPriority !== task.priority) {
-				const { priority } = task;
-				await this.processor.reprioritize(task.id, priority);
-				task.submittedPriority = priority;
-			}
-		} catch {} finally {
-			task.updating = false;
-		}
-	}
-	reconcile(targets, retainUrls) {
-		this.desired = new Map(targets.map((target) => [target.key, target]));
-		for (const [key, task] of this.tasks) {
-			const target = this.desired.get(key);
-			if (!target) {
-				this.onState(task.target, "cancelled");
-				task.controller.abort();
-				this.processor.cancel(task.id).catch(() => {});
-				this.tasks.delete(key);
-				this.attempted.delete(key);
-			} else if (task.priority !== target.priority) {
-				task.priority = target.priority;
-				this.syncPriority(task);
-			}
-		}
-		for (const [key, result] of this.results) if (!retainUrls.has(result.target.url) || !key.endsWith("\\0original") && !this.desired.has(key)) {
-			this.onResult(result.target, void 0);
-			this.objectUrls.revoke(result.url);
-			this.results.delete(key);
-			this.attempted.delete(key);
-		}
-		for (const key of this.attempted) if (!this.desired.has(key) && !this.results.has(key)) this.attempted.delete(key);
-		for (const target of targets) {
-			const result = this.results.get(target.key);
-			if (result) this.onResult(target, result.url);
-		}
-		this.startDesired();
-	}
-	startDesired() {
-		if (!this.prioritizeVisible) {
-			for (const target of this.desired.values()) this.start(target);
-			return;
-		}
-		for (const target of this.desired.values()) if (target.priority === 0) this.start(target);
-		const running = [...this.tasks.values()];
-		if (running.some((t) => t.priority === 0 && t.submittedPriority === void 0)) return;
-		let available = 2 - running.filter((t) => t.priority > 0).length;
-		for (const target of this.desired.values()) {
-			if (available <= 0) break;
-			if (target.priority > 0 && this.start(target)) available -= 1;
-		}
-	}
-	start(target) {
-		if (this.results.has(target.key) || this.attempted.has(target.key)) return false;
-		this.attempted.add(target.key);
-		const id = crypto.randomUUID();
-		const controller = new AbortController();
-		const task = {
-			id,
-			controller,
-			priority: target.priority,
-			updating: false,
-			target
-		};
-		this.tasks.set(target.key, task);
-		this.onState(target, "queued");
-		this.processor.process({
-			source: target.downloadSource ?? target.source,
-			chapterPage: target.chapterPage,
-			id,
-			get priority() {
-				return task.priority;
-			},
-			onSubmitted: (priority) => {
-				if (this.tasks.get(target.key) !== task) return;
-				task.submittedPriority = priority;
-				this.syncPriority(task);
-				if (this.prioritizeVisible) this.startDesired();
-			},
-			signal: controller.signal,
-			onState: (state) => {
-				if (this.tasks.get(target.key) === task) this.onState(target, state);
-			}
-		}).then((blob) => {
-			if (controller.signal.aborted || this.tasks.get(target.key) !== task || !this.desired.has(target.key)) return;
-			const url = this.objectUrls.create(blob);
-			this.results.set(target.key, {
-				url,
-				target
-			});
-			this.onResult(target, url);
-			return this.onState(target, "ready");
-		}).catch((error) => {
-			if (!controller.signal.aborted && this.tasks.get(target.key) === task) this.onError(target, error);
-		}).finally(() => {
-			this.processor.cancel(id).catch(() => {});
-			if (this.tasks.get(target.key) !== task) return;
-			this.tasks.delete(target.key);
-			if (this.prioritizeVisible) this.startDesired();
-		});
-		return true;
-	}
-	dispose() {
-		this.reconcile([], /* @__PURE__ */ new Set());
-		this.attempted.clear();
-	}
-};
-//#endregion
-//#region src/components/Manga/actions/chainner/index.ts
-const [chainnerReaderVisible, setChainnerReaderVisible] = solid_js.createSignal(false);
-const canUseChainner = () => !store.isMobile || typeof GM_xmlhttpRequest === "function";
-const isChainnerUpscale = () => chainnerReaderVisible() && canUseChainner() && store.option.imgRecognition.upscale && store.option.upscaleProvider === "chainner";
-const variant = (img) => img.translationType === "show" && img.translationUrl ? img.translationUrl : "original";
-const chainnerImageUrl = (img) => {
-	if (!isChainnerUpscale()) return;
-	const version = variant(img);
-	if (version === "original") return img.chainnerOriginalUrl;
-	return img.chainnerTranslatedSource === version ? img.chainnerTranslatedUrl : void 0;
-};
-let client;
-let queue;
-let fingerprint = "";
-let completionVersion = "";
-let configuration = "";
-let generation = 0;
-let heartbeat;
-let reconnect;
-let targets = [];
-let retainUrls = /* @__PURE__ */ new Set();
-const [retryVersion, setRetryVersion] = solid_js.createSignal(0);
-const [chainnerConnection, setChainnerConnection] = solid_js.createSignal("");
-const updateImage = (target, url) => {
-	if (!store.imgMap[target.url]) return;
-	if (target.key.endsWith("\\0original")) setState("imgMap", target.url, {
-		chainnerOriginalUrl: url,
-		...url ? { chainnerOriginalDone: true } : {},
-		...url ? {} : { chainnerMessage: void 0 }
-	});
-	else if (url || store.imgMap[target.url].chainnerTranslatedSource === target.source) setState("imgMap", target.url, {
-		chainnerTranslatedUrl: url,
-		chainnerTranslatedSource: url ? target.source : void 0,
-		...url ? { chainnerTranslatedDoneSource: target.source } : {},
-		...url ? {} : { chainnerMessage: void 0 }
-	});
-};
-const makeQueue = (processor) => new ReadingQueue({
-	processor,
-	prioritizeVisible: processor.lan,
-	onResult: updateImage,
-	onState: (target, state) => {
-		if (store.imgMap[target.url]) setState("imgMap", target.url, {
-			chainnerMessage: state === "cancelled" ? void 0 : helper.t(\`chainner.\${state}\`),
-			chainnerProgress: state === "cancelled" ? void 0 : {
-				source: target.source,
-				state: state === "ready" ? "ready" : "loading"
-			}
-		});
-	},
-	onError: (target, error) => {
-		helper.log.error("chaiNNer image request failed", error);
-		if (store.imgMap[target.url]) setState("imgMap", target.url, {
-			chainnerMessage: \`\${helper.t("chainner.failed")}: \${error.message}\`,
-			chainnerProgress: {
-				source: target.source,
-				state: "error"
-			}
-		});
-	}
-});
-const stop = () => {
-	generation += 1;
-	if (heartbeat) clearInterval(heartbeat);
-	if (reconnect) clearTimeout(reconnect);
-	heartbeat = void 0;
-	reconnect = void 0;
-	queue?.dispose();
-	setState((state) => {
-		for (const img of Object.values(state.imgMap)) {
-			img.chainnerMessage = void 0;
-			img.chainnerProgress = void 0;
-		}
-	});
-	queue = void 0;
-	client = void 0;
-	fingerprint = "";
-};
-const syncCompletionVersion = (processor, next) => {
-	const version = JSON.stringify([processor.baseUrl, next]);
-	if (completionVersion === version) return;
-	setState((state) => {
-		for (const img of Object.values(state.imgMap)) clearChainnerProgress(img);
-	});
-	completionVersion = version;
-};
-window.addEventListener("pagehide", () => {
-	configuration = "";
-	stop();
-});
-window.addEventListener("pageshow", (event) => {
-	if (event.persisted) retryChainner();
-});
-const retryRemoteConnection = (key, error) => {
-	if (!isColabRelay(store.option.chainner.serverUrl) || !(error instanceof BridgeHttpError) || ![429, 503].includes(error.status)) return;
-	reconnect = setTimeout(() => {
-		if (configuration === key && isChainnerUpscale()) start(key);
-	}, 1e4);
-};
-const start = async (key) => {
-	stop();
-	const current = generation;
-	setChainnerConnection(helper.t("chainner.connecting"));
-	try {
-		const processor = new BridgeClient(store.option.chainner);
-		const status = await processor.status();
-		if (current !== generation || configuration !== key) return;
-		client = processor;
-		({fingerprint} = status);
-		syncCompletionVersion(processor, fingerprint);
-		queue = makeQueue(processor);
-		queue.reconcile(targets, retainUrls);
-		setChainnerConnection(helper.t("chainner.connected"));
-		let checking = false;
-		heartbeat = setInterval(() => {
-			if (checking) return;
-			checking = true;
-			processor.status().then((next) => {
-				if (current !== generation) return;
-				if (next.fingerprint !== fingerprint) {
-					({fingerprint} = next);
-					syncCompletionVersion(processor, fingerprint);
-					queue?.dispose();
-					queue = makeQueue(processor);
-					queue.reconcile(targets, retainUrls);
-				}
-				return setChainnerConnection(helper.t(next.paused ? "chainner.paused" : "chainner.connected"));
-			}).catch((error) => {
-				if (current !== generation) return;
-				stop();
-				setChainnerConnection(\`\${helper.t("chainner.failed")}: \${error.message}\`);
-				retryRemoteConnection(key, error);
-			}).finally(() => {
-				checking = false;
-			});
-		}, processor.remote ? 2e4 : 5e3);
-	} catch (error) {
-		if (current === generation) {
-			setChainnerConnection(\`\${helper.t("chainner.failed")}: \${error.message}\`);
-			retryRemoteConnection(key, error);
-		}
-	}
-};
-const retryChainner = () => setRetryVersion((value) => value + 1);
-const testChainner = async () => {
-	try {
-		await new BridgeClient(store.option.chainner).status();
-		components_Toast.toast.success(helper.t("chainner.connected"));
-		retryChainner();
-	} catch (error) {
-		components_Toast.toast.error(\`\${helper.t("chainner.failed")}: \${error.message}\`);
-	}
-};
-const clearChainnerCache = async () => {
-	try {
-		const processor = client ?? new BridgeClient(store.option.chainner);
-		stop();
-		await processor.clearCache();
-		completionVersion = "";
-		components_Toast.toast.success(helper.t("chainner.cache_cleared"));
-	} catch (error) {
-		components_Toast.toast.error(\`\${helper.t("chainner.failed")}: \${error.message}\`);
-	} finally {
-		retryChainner();
-	}
-};
-helper.createEffectOn(() => {
-	const enabled = isChainnerUpscale();
-	const config = store.option.chainner;
-	const remote = isColabRelay(config.serverUrl);
-	const chapter = remote ? window.location.href : "";
-	const pageCount = store.imgList.length;
-	const key = JSON.stringify([
-		enabled,
-		config.serverUrl,
-		config.token,
-		chapter,
-		retryVersion()
-	]);
-	const visible = store.option.scrollMode.enabled ? [...new Set(store.pageList.slice(store.showRange[0], store.showRange[1] + 1).flat())].filter((index) => index >= 0) : activePage();
-	const current = new Set(visible.filter((index) => index >= 0 && index < pageCount));
-	if (current.size === 0 && pageCount > 0) current.add(0);
-	const indexes = readingWindow([...current], pageCount, config.preload);
-	const lastVisible = Math.max(-1, ...current);
-	return {
-		enabled,
-		key,
-		remote,
-		images: indexes.map((index) => {
-			const url = store.imgList[index];
-			const img = store.imgMap[url];
-			return {
-				url,
-				source: variant(img),
-				blobUrl: img.blobUrl,
-				loaded: img.loadType === "loaded",
-				waitingTranslation: img.translationType === "wait",
-				chapterPage: remote ? {
-					chapter,
-					page: index + 1,
-					pageCount
-				} : void 0,
-				priority: current.has(index) ? 0 : index - lastVisible
-			};
-		})
-	};
-}, ({ enabled, key, remote, images }) => {
-	retainUrls = new Set(images.map((img) => img.url));
-	targets = enabled ? images.filter((img) => remote ? img.source === "original" : img.loaded && !img.waitingTranslation).map((img) => ({
-		key: \`\${img.url}\\0\${img.source}\`,
-		url: img.url,
-		source: img.source === "original" ? img.url : img.source,
-		downloadSource: img.source === "original" ? img.blobUrl : void 0,
-		chapterPage: img.chapterPage,
-		priority: img.priority
-	})) : [];
-	if (!enabled || images.length === 0) {
-		configuration = "";
-		stop();
-		setChainnerConnection("");
-	} else if (configuration === key) queue?.reconcile(targets, retainUrls);
-	else {
-		configuration = key;
-		start(key);
-	}
-});
-//#endregion
 //#region src/components/Manga/actions/operate.ts
 const handleMouseDown = (e) => {
 	if (e.button !== 1 || store.option.scrollMode.enabled) return;
@@ -7571,13 +7771,15 @@ const ComicImg = (img) => {
 	});
 	const src = () => {
 		if (img.loadType === "wait") return "";
+		const shared = img.originalLoad === "shared";
 		const processed = chainnerImageUrl(img);
-		if (processed) return processed;
+		if (processed && (!shared || img.width && img.height)) return processed;
 		if (img.translationType === "show") return img.translationUrl;
-		if (store.option.imgRecognition.enabled) {
+		if (store.option.imgRecognition.enabled && img.originalLoad !== "browser") {
 			if (store.option.upscaleProvider !== "chainner" && store.option.imgRecognition.upscale && img.upscaleUrl) return img.upscaleUrl;
 			return img.blobUrl;
 		}
+		if (shared) return img.blobUrl;
 		if (img.src.startsWith("blob:")) return img.src.replace(/#\\..+/u, "");
 		return img.src;
 	};
@@ -7658,7 +7860,7 @@ const ComicImg = (img) => {
 					var _el$3 = _tmpl$$41();
 					_el$3.addEventListener("error", (e) => {
 						if (e.currentTarget.src === chainnerImageUrl(img)) setState("imgMap", img.src, img.translationType === "show" ? "chainnerTranslatedUrl" : "chainnerOriginalUrl", void 0);
-						else handleImgError(img.src, e.currentTarget);
+						else if (!handleSharedOriginalError(img.src, e.currentTarget)) handleImgError(img.src, e.currentTarget);
 					});
 					_el$3.addEventListener("load", (e) => {
 						if (e.currentTarget.src !== chainnerImageUrl(img)) handleImgLoaded(img.src, e.currentTarget);
@@ -10613,6 +10815,7 @@ exports.handlePinchZoom = handlePinchZoom;
 exports.handleScrollModeDrag = handleScrollModeDrag;
 exports.handleScrollModeZoom = handleScrollModeZoom;
 exports.handleScrollbarSlider = handleScrollbarSlider;
+exports.handleSharedOriginalError = handleSharedOriginalError;
 exports.handleWheel = handleWheel;
 exports.handleZoomDrag = handleZoomDrag;
 exports.hotkeysMap = hotkeysMap;
@@ -10676,6 +10879,7 @@ exports.setImgTranslationEnbale = setImgTranslationEnbale;
 exports.setIsDrag = setIsDrag;
 exports.setOption = setOption;
 exports.setState = setState;
+exports.shouldShareChainnerOriginal = shouldShareChainnerOriginal;
 exports.showImgList = showImgList;
 exports.sliderHeight = sliderHeight;
 exports.sliderMidpoint = sliderMidpoint;

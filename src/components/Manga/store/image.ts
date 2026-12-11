@@ -16,6 +16,7 @@ export type ComicImg = {
 
   size: { height: number; width: number };
   blobUrl?: string;
+  originalLoad?: 'shared' | 'browser';
   progress?: number;
 
   /** 背景色 */

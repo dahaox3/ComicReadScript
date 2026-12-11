@@ -114,7 +114,7 @@ const readBlobWithProgress = async (
     reader.releaseLock();
   }
 
-  return new Blob(chunks);
+  return new Blob(chunks, { type: res.headers.get('Content-Type') ?? '' });
 };
 
 const requestSignal = ({

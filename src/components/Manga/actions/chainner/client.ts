@@ -46,6 +46,21 @@ export const isColabRelay = (serverUrl: string) =>
     serverUrl.trim(),
   );
 
+export const isLocalBridge = (serverUrl: string) => {
+  try {
+    const url = new URL(serverUrl);
+    return (
+      url.protocol === 'http:' &&
+      !url.username &&
+      !url.password &&
+      (privateIPv4(url.hostname) ||
+        ['127.0.0.1', 'localhost'].includes(url.hostname))
+    );
+  } catch {
+    return false;
+  }
+};
+
 export class BridgeHttpError extends Error {
   readonly status: number;
 
@@ -83,13 +98,7 @@ export class BridgeClient {
     const url = new URL(config.serverUrl);
     this.remote = isColabRelay(config.serverUrl);
     this.lan = isLanBridge(config.serverUrl);
-    if (
-      !this.remote &&
-      (url.protocol !== 'http:' ||
-        url.username ||
-        url.password ||
-        (!this.lan && !['127.0.0.1', 'localhost'].includes(url.hostname)))
-    )
+    if (!this.remote && !isLocalBridge(config.serverUrl))
       throw new Error(
         'Use a local HTTP address, a private LAN IPv4 address, or the Google Apps Script /exec URL.',
       );
@@ -178,7 +187,7 @@ export class BridgeClient {
       throw new Error('Unsupported chaiNNer image service.');
     this.binaryUpload = status.binary_upload === true;
     this.inlineResult = status.inline_result === true;
-    this.waitForState = this.lan && status.wait_for_state === true;
+    this.waitForState = !this.remote && status.wait_for_state === true;
     return status;
   }
 
@@ -188,8 +197,11 @@ export class BridgeClient {
       throw new Error('Open a public chapter page to use Colab upscaling.');
     let blob: Blob | undefined;
     if (!this.remote) {
-      onState('downloading');
-      blob = await downloadImg(source, { signal, noTip: true });
+      blob = imageRequest.sourceBlob;
+      if (!blob) {
+        onState('downloading');
+        blob = await downloadImg(source, { signal, noTip: true });
+      }
     } else if (imageRequest.priority > 0) {
       // Give the visible page time to claim the worker before speculative work.
       await delay(signal, 160);
@@ -202,6 +214,7 @@ export class BridgeClient {
     }
     const pollInterval = this.remote ? 850 : 300;
     const deadline = Date.now() + 10 * 60_000;
+    let requestStarted = performance.now();
     let job: BridgeJob;
     while (true) {
       signal.throwIfAborted();
@@ -212,6 +225,9 @@ export class BridgeClient {
         const route = form
           ? '/jobs'
           : `/jobs?request_id=${encodeURIComponent(id)}&priority=${priority}`;
+        signal.throwIfAborted();
+        imageRequest.onSending?.();
+        requestStarted = performance.now();
         job = this.remote
           ? await this.relay<BridgeJob>(
               'submit',
@@ -247,7 +263,14 @@ export class BridgeClient {
         throw new Error(job.error || job.state);
       if (Date.now() > deadline) throw new Error('chaiNNer job timed out.');
       const previous = job.state;
-      if (!this.waitForState) await delay(signal, pollInterval);
+      if (!this.waitForState) {
+        // Preserve the request rate without adding a full idle interval after
+        // a slow relay round trip.
+        const remaining = pollInterval - (performance.now() - requestStarted);
+        if (remaining > 0) await delay(signal, remaining);
+      }
+      signal.throwIfAborted();
+      requestStarted = performance.now();
       job = this.remote
         ? await this.relay<BridgeJob>(
             this.inlineResult ? 'poll' : 'job',
@@ -258,8 +281,12 @@ export class BridgeClient {
             `/jobs/${id}${this.waitForState ? `?wait_while=${previous}` : ''}`,
             { signal },
           );
-      // A saturated server may return a snapshot without waiting.
-      if (this.waitForState && job.state === previous) await delay(signal, 150);
+      // Back off if a saturated server returns a snapshot immediately.
+      // After a genuine long poll, subscribe again without leaving a gap.
+      if (this.waitForState && job.state === previous) {
+        const backoff = 150 - (performance.now() - requestStarted);
+        if (backoff > 0) await delay(signal, backoff);
+      }
     }
     onState('receiving');
     if (this.remote) {
@@ -272,6 +299,11 @@ export class BridgeClient {
           );
       if (mime !== 'image/webp' || !image)
         throw new Error('Invalid Colab image result.');
+      const bytesType = Uint8Array as Uint8ArrayConstructor & {
+        fromBase64?: (text: string) => Uint8Array<ArrayBuffer>;
+      };
+      if (bytesType.fromBase64)
+        return new Blob([bytesType.fromBase64(image)], { type: mime });
       const decoded = atob(image);
       const bytes = new Uint8Array(decoded.length);
       for (let i = 0; i < decoded.length; i++)

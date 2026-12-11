@@ -1,13 +1,17 @@
 /** Reading-window scheduling, isolated from Solid and the network for testing. */
 export type ChapterPage = { chapter: string; page: number; pageCount: number };
 
-export type ReadingTarget = {
-  key: string;
+export type ReadingInput = {
+  source: string;
   downloadSource?: string;
   chapterPage?: ChapterPage;
+};
+
+export type ReadingTarget = ReadingInput & {
+  key: string;
   url: string;
-  source: string;
   priority: number;
+  sourceBlob?: Blob;
 };
 
 export type ImageProcessor = {
@@ -18,16 +22,18 @@ export type ImageProcessor = {
 
 export type ImageRequest = {
   source: string;
+  sourceBlob?: Blob;
   chapterPage?: ChapterPage;
   id: string;
   priority: number;
   signal: AbortSignal;
+  onSending?: () => void;
   onSubmitted?: (priority: number) => void;
   onState: (state: string) => void;
 };
 type QueueOptions = {
   processor: ImageProcessor;
-  prioritizeVisible?: boolean;
+  preloadLimit?: number;
   onResult: (target: ReadingTarget, url?: string) => void;
   onState: (target: ReadingTarget, state: string) => void;
   onError: (target: ReadingTarget, error: unknown) => void;
@@ -64,20 +70,42 @@ type Task = {
   priority: number;
   submittedPriority?: number;
   updating: boolean;
+  sent: boolean;
+  releasing: boolean;
   target: ReadingTarget;
 };
+
+const inputSource = (target: ReadingInput) =>
+  target.downloadSource ?? target.source;
+
+const matchesInput = (saved: ReadingInput, current: ReadingInput) => {
+  const previousPage = saved.chapterPage;
+  const currentPage = current.chapterPage;
+  if (previousPage || currentPage)
+    return (
+      saved.source === current.source &&
+      previousPage?.chapter === currentPage?.chapter &&
+      previousPage?.page === currentPage?.page &&
+      previousPage?.pageCount === currentPage?.pageCount
+    );
+  // Releasing an original Blob restores its URL. A new Blob may have new pixels.
+  const source = inputSource(current);
+  return saved.source === source || saved.downloadSource === source;
+};
+
+const NEARBY_RESULT_BYTES = 32 * 1024 * 1024;
 
 export class ReadingQueue {
   private desired = new Map<string, ReadingTarget>();
   private readonly tasks = new Map<string, Task>();
   private readonly results = new Map<
     string,
-    { url: string; target: ReadingTarget }
+    { url: string; target: ReadingTarget; bytes: number; detached: boolean }
   >();
   private readonly attempted = new Set<string>();
 
   private readonly processor: ImageProcessor;
-  private readonly prioritizeVisible: boolean;
+  private readonly preloadLimit: number;
   private readonly onResult: QueueOptions['onResult'];
   private readonly onState: QueueOptions['onState'];
   private readonly onError: QueueOptions['onError'];
@@ -85,7 +113,7 @@ export class ReadingQueue {
 
   constructor(options: QueueOptions) {
     this.processor = options.processor;
-    this.prioritizeVisible = options.prioritizeVisible ?? false;
+    this.preloadLimit = options.preloadLimit ?? 2;
     this.onResult = options.onResult;
     this.onState = options.onState;
     this.onError = options.onError;
@@ -96,7 +124,12 @@ export class ReadingQueue {
   }
 
   private async syncPriority(task: Task) {
-    if (task.updating || task.submittedPriority === undefined) return;
+    if (
+      task.updating ||
+      task.submittedPriority === undefined ||
+      task.submittedPriority === task.priority
+    )
+      return;
     task.updating = true;
     try {
       while (
@@ -111,17 +144,36 @@ export class ReadingQueue {
       // An already completed or cancelled subscription no longer needs promotion.
     } finally {
       task.updating = false;
+      if (
+        !task.controller.signal.aborted &&
+        task.priority === 0 &&
+        task.submittedPriority === 0
+      )
+        this.startDesired();
     }
   }
 
-  reconcile(targets: ReadingTarget[], retainUrls: Set<string>) {
+  private release(task: Task) {
+    if (!task.sent || task.releasing) return;
+    task.releasing = true;
+    void this.processor
+      .cancel(task.id)
+      .catch(() => this.processor.cancel(task.id))
+      .catch(() => {});
+  }
+
+  reconcile(
+    targets: ReadingTarget[],
+    retainUrls: Set<string>,
+    nearbySources?: ReadonlyMap<string, ReadingInput>,
+  ) {
     this.desired = new Map(targets.map((target) => [target.key, target]));
     for (const [key, task] of this.tasks) {
       const target = this.desired.get(key);
-      if (!target) {
+      if (!target || !matchesInput(task.target, target)) {
         this.onState(task.target, 'cancelled');
         task.controller.abort();
-        void this.processor.cancel(task.id).catch(() => {});
+        this.release(task);
         this.tasks.delete(key);
         this.attempted.delete(key);
       } else if (task.priority !== target.priority) {
@@ -129,17 +181,42 @@ export class ReadingQueue {
         void this.syncPriority(task);
       }
     }
-    for (const [key, result] of this.results) {
-      // Keep one original and the current translated variant per retained page.
+    const keepNearby = new Set<string>();
+    let remaining = NEARBY_RESULT_BYTES;
+    for (const [key, source] of nearbySources ?? []) {
+      const result = this.results.get(key);
       if (
-        !retainUrls.has(result.target.url) ||
-        (!key.endsWith('\0original') && !this.desired.has(key))
+        result &&
+        result.bytes <= remaining &&
+        matchesInput(result.target, source)
       ) {
-        this.onResult(result.target, undefined);
-        this.objectUrls.revoke(result.url);
-        this.results.delete(key);
-        this.attempted.delete(key);
+        keepNearby.add(key);
+        remaining -= result.bytes;
+        if (keepNearby.size === 2) break;
       }
+    }
+    for (const [key, result] of this.results) {
+      const target = this.desired.get(key);
+      if (target && matchesInput(result.target, target)) {
+        result.detached = false;
+        continue;
+      }
+      // Keep the original while the user switches to its translated variant.
+      if (
+        !target &&
+        retainUrls.has(result.target.url) &&
+        key.endsWith('\0original')
+      )
+        continue;
+      if (keepNearby.has(key)) {
+        if (!result.detached) this.onResult(result.target, undefined);
+        result.detached = true;
+        continue;
+      }
+      if (!result.detached) this.onResult(result.target, undefined);
+      this.objectUrls.revoke(result.url);
+      this.results.delete(key);
+      this.attempted.delete(key);
     }
     for (const key of this.attempted)
       if (!this.desired.has(key) && !this.results.has(key))
@@ -152,20 +229,15 @@ export class ReadingQueue {
   }
 
   private startDesired() {
-    if (!this.prioritizeVisible) {
-      for (const target of this.desired.values()) this.start(target);
-      return;
-    }
     // Visible images claim the service before later pages compete for bandwidth.
     for (const target of this.desired.values())
       if (target.priority === 0) this.start(target);
     const running = [...this.tasks.values()];
-    if (
-      running.some((t) => t.priority === 0 && t.submittedPriority === undefined)
-    )
+    if (running.some((t) => t.priority === 0 && t.submittedPriority !== 0))
       return;
     // The preference controls how far to look ahead, not simultaneous uploads.
-    let available = 2 - running.filter((t) => t.priority > 0).length;
+    let available =
+      this.preloadLimit - running.filter((t) => t.priority > 0).length;
     for (const target of this.desired.values()) {
       if (available <= 0) break;
       if (target.priority > 0 && this.start(target)) available -= 1;
@@ -183,23 +255,29 @@ export class ReadingQueue {
       controller,
       priority: target.priority,
       updating: false,
+      sent: false,
+      releasing: false,
       target,
     };
     this.tasks.set(target.key, task);
     this.onState(target, 'queued');
     void this.processor
       .process({
-        source: target.downloadSource ?? target.source,
+        source: inputSource(target),
+        sourceBlob: target.sourceBlob,
         chapterPage: target.chapterPage,
         id,
         get priority() {
           return task.priority;
         },
+        onSending: () => {
+          task.sent = true;
+        },
         onSubmitted: (priority) => {
           if (this.tasks.get(target.key) !== task) return;
           task.submittedPriority = priority;
           void this.syncPriority(task);
-          if (this.prioritizeVisible) this.startDesired();
+          this.startDesired();
         },
         signal: controller.signal,
         onState: (state) => {
@@ -214,7 +292,12 @@ export class ReadingQueue {
         )
           return;
         const url = this.objectUrls.create(blob);
-        this.results.set(target.key, { url, target });
+        this.results.set(target.key, {
+          url,
+          target,
+          bytes: blob.size,
+          detached: false,
+        });
         this.onResult(target, url);
         return this.onState(target, 'ready');
       })
@@ -224,10 +307,10 @@ export class ReadingQueue {
       })
       .finally(() => {
         // Also remove server-side subscriptions after successful downloads.
-        void this.processor.cancel(id).catch(() => {});
+        this.release(task);
         if (this.tasks.get(target.key) !== task) return;
         this.tasks.delete(target.key);
-        if (this.prioritizeVisible) this.startDesired();
+        this.startDesired();
       });
     return true;
   }

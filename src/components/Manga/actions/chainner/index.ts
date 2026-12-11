@@ -4,20 +4,36 @@ import { createSignal } from 'solid-js';
 
 import { setState, store } from '../../store';
 import { type ComicImg } from '../../store/image';
+import { getOriginalBytes } from '../imageLoad/state';
 import { activePage } from '../memo';
-import { BridgeClient, BridgeHttpError, isColabRelay } from './client';
+import {
+  BridgeClient,
+  BridgeHttpError,
+  isColabRelay,
+  isLocalBridge,
+} from './client';
 import { clearChainnerProgress } from './progress';
-import { ReadingQueue, type ReadingTarget, readingWindow } from './queue';
+import {
+  type ReadingInput,
+  ReadingQueue,
+  type ReadingTarget,
+  readingWindow,
+} from './queue';
 
 export const [chainnerReaderVisible, setChainnerReaderVisible] =
   createSignal(false);
 export const canUseChainner = () =>
   !store.isMobile || typeof GM_xmlhttpRequest === 'function';
-export const isChainnerUpscale = () =>
-  chainnerReaderVisible() &&
+const chainnerEnabled = () =>
   canUseChainner() &&
   store.option.imgRecognition.upscale &&
   store.option.upscaleProvider === 'chainner';
+
+export const isChainnerUpscale = () =>
+  chainnerReaderVisible() && chainnerEnabled();
+
+export const shouldShareChainnerOriginal = () =>
+  chainnerEnabled() && isLocalBridge(store.option.chainner.serverUrl);
 
 const variant = (img: ComicImg) =>
   img.translationType === 'show' && img.translationUrl
@@ -43,6 +59,7 @@ let heartbeat: ReturnType<typeof setInterval> | undefined;
 let reconnect: ReturnType<typeof setTimeout> | undefined;
 let targets: ReadingTarget[] = [];
 let retainUrls = new Set<string>();
+let nearbySources = new Map<string, ReadingInput>();
 const [retryVersion, setRetryVersion] = createSignal(0);
 export const [chainnerConnection, setChainnerConnection] = createSignal('');
 
@@ -69,7 +86,7 @@ const updateImage = (target: ReadingTarget, url?: string) => {
 const makeQueue = (processor: BridgeClient) =>
   new ReadingQueue({
     processor,
-    prioritizeVisible: processor.lan,
+    preloadLimit: processor.remote ? 1 : 2,
     onResult: updateImage,
     onState: (target, state) => {
       if (store.imgMap[target.url])
@@ -154,7 +171,7 @@ const start = async (key: string) => {
     ({ fingerprint } = status);
     syncCompletionVersion(processor, fingerprint);
     queue = makeQueue(processor);
-    queue.reconcile(targets, retainUrls);
+    queue.reconcile(targets, retainUrls, nearbySources);
     setChainnerConnection(t('chainner.connected'));
     let checking = false;
     heartbeat = setInterval(
@@ -170,7 +187,7 @@ const start = async (key: string) => {
               syncCompletionVersion(processor, fingerprint);
               queue?.dispose();
               queue = makeQueue(processor);
-              queue.reconcile(targets, retainUrls);
+              queue.reconcile(targets, retainUrls, nearbySources);
             }
             return setChainnerConnection(
               t(next.paused ? 'chainner.paused' : 'chainner.connected'),
@@ -230,13 +247,12 @@ export const clearChainnerCache = async () => {
 
 createEffectOn(
   () => {
-    const enabled = isChainnerUpscale();
+    if (!isChainnerUpscale()) return;
     const config = store.option.chainner;
     const remote = isColabRelay(config.serverUrl);
     const chapter = remote ? window.location.href : '';
     const pageCount = store.imgList.length;
     const key = JSON.stringify([
-      enabled,
       config.serverUrl,
       config.token,
       chapter,
@@ -257,51 +273,75 @@ createEffectOn(
     if (current.size === 0 && pageCount > 0) current.add(0);
     const indexes = readingWindow([...current], pageCount, config.preload);
     const lastVisible = Math.max(-1, ...current);
-    return {
-      enabled,
-      key,
-      remote,
-      images: indexes.map((index) => {
-        const url = store.imgList[index];
-        const img = store.imgMap[url];
-        return {
-          url,
-          source: variant(img),
-          blobUrl: img.blobUrl,
-          loaded: img.loadType === 'loaded',
-          waitingTranslation: img.translationType === 'wait',
-          chapterPage: remote
-            ? { chapter, page: index + 1, pageCount }
-            : undefined,
-          priority: current.has(index) ? 0 : index - lastVisible,
-        };
-      }),
+    const inputFor = (index: number, url: string, img: ComicImg) => {
+      const source = variant(img);
+      const original = source === 'original';
+      return {
+        original,
+        key: `${url}\0${source}`,
+        source: original ? url : source,
+        downloadSource: !remote && original ? img.blobUrl : undefined,
+        chapterPage: remote
+          ? { chapter, page: index + 1, pageCount }
+          : undefined,
+      };
     };
+    // Retain only completed neighbours. Looking both ways also covers a
+    // forward turn after backtracking when preloading is disabled.
+    const nearby = new Map<string, ReadingInput>();
+    if (current.size > 0) {
+      const first = Math.min(...current);
+      const last = Math.max(...indexes);
+      for (const i of [first - 1, last + 1, first - 2, last + 2]) {
+        if (i < 0 || i >= pageCount) continue;
+        const url = store.imgList[i];
+        const img = store.imgMap[url];
+        if (!img) continue;
+        const { key: inputKey, original, ...input } = inputFor(i, url, img);
+        if (!remote || original) nearby.set(inputKey, input);
+      }
+    }
+    const retained = new Set<string>();
+    const readingTargets: ReadingTarget[] = [];
+    for (const index of indexes) {
+      const url = store.imgList[index];
+      const img = store.imgMap[url];
+      if (!img) continue;
+      retained.add(url);
+      const { original, ...input } = inputFor(index, url, img);
+      if (
+        remote
+          ? !original
+          : img.loadType !== 'loaded' || img.translationType === 'wait'
+      )
+        continue;
+      readingTargets.push({
+        ...input,
+        url,
+        priority: current.has(index) ? 0 : index - lastVisible,
+        sourceBlob: !remote && original ? getOriginalBytes(img) : undefined,
+      });
+    }
+    return { key, nearby, retained, readingTargets };
   },
-  ({ enabled, key, remote, images }) => {
-    retainUrls = new Set(images.map((img) => img.url));
-    targets = enabled
-      ? images
-          .filter((img) =>
-            remote
-              ? img.source === 'original'
-              : img.loaded && !img.waitingTranslation,
-          )
-          .map((img) => ({
-            key: `${img.url}\0${img.source}`,
-            url: img.url,
-            source: img.source === 'original' ? img.url : img.source,
-            downloadSource: img.source === 'original' ? img.blobUrl : undefined,
-            chapterPage: img.chapterPage,
-            priority: img.priority,
-          }))
-      : [];
-    if (!enabled || images.length === 0) {
-      configuration = '';
-      stop();
-      setChainnerConnection('');
-    } else if (configuration === key) {
-      queue?.reconcile(targets, retainUrls);
+  (reading) => {
+    if (!reading?.retained.size) {
+      if (configuration) {
+        configuration = '';
+        targets = [];
+        retainUrls.clear();
+        nearbySources.clear();
+        stop();
+        setChainnerConnection('');
+      }
+      return;
+    }
+    const { key } = reading;
+    retainUrls = reading.retained;
+    nearbySources = reading.nearby;
+    targets = reading.readingTargets;
+    if (configuration === key) {
+      queue?.reconcile(targets, retainUrls, nearbySources);
     } else {
       configuration = key;
       void start(key);

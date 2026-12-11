@@ -1,11 +1,21 @@
 import { clamp, createEffectOn, singleThreaded } from 'helper';
 
 import { setState, store } from '../../store';
+import { shouldShareChainnerOriginal } from '../chainner';
 import { getImg, getImgEle } from '../helper';
 import { updateImgSize } from '../imageSize';
 import { imgList, preloadNum } from '../memo';
 import { renderImgList } from '../renderPage';
 import { loadState, setLoadingUrlSet } from './state';
+
+const canShareOriginal = (src: string) => {
+  try {
+    const { protocol } = new URL(src, document.baseURI);
+    return protocol === 'http:' || protocol === 'https:';
+  } catch {
+    return false;
+  }
+};
 
 /** 获取指定页数下的头/尾图片 */
 const getPageImg = (pageNum: number, imgType: 'start' | 'end') => {
@@ -97,6 +107,8 @@ export const updateImgLoadType = singleThreaded(() => {
 
   store.prop.onWaitUrlImgs?.(waitUrlImgs, imgList());
 
+  const shareOriginal =
+    !store.option.imgRecognition.enabled && shouldShareChainnerOriginal();
   setState((state) => {
     for (const url of new Set([...loadState.loadingUrlSet, ...loadImgList])) {
       const img = state.imgMap[url];
@@ -105,6 +117,11 @@ export const updateImgLoadType = singleThreaded(() => {
       if (loadImgList.has(url)) {
         if (img.loadType !== 'loading') {
           img.loadType = 'loading';
+          if (img.originalLoad !== 'browser')
+            img.originalLoad =
+              shareOriginal && !img.blobUrl && canShareOriginal(url)
+                ? 'shared'
+                : undefined;
           if (!store.option.imgRecognition.enabled && img.width === undefined)
             setTimeout(checkImgSize, 0, img.src);
         }
@@ -118,6 +135,7 @@ export const updateImgLoadType = singleThreaded(() => {
 createEffectOn(
   [
     preloadNum,
+    () => store.showRange,
     renderImgList,
     () => store.imgMap,
     () => store.option.alwaysLoadAllImg,

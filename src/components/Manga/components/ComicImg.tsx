@@ -16,6 +16,7 @@ import {
   getImgTip,
   handleImgError,
   handleImgLoaded,
+  handleSharedOriginalError,
   imgPageMap,
   isAbreastMode,
   isEnableBg,
@@ -39,10 +40,11 @@ export const ComicImg: Component<TComicImg & { index: number }> = (img) => {
 
   const src = () => {
     if (img.loadType === 'wait') return '';
+    const shared = img.originalLoad === 'shared';
     const processed = chainnerImageUrl(img);
-    if (processed) return processed;
+    if (processed && (!shared || (img.width && img.height))) return processed;
     if (img.translationType === 'show') return img.translationUrl;
-    if (store.option.imgRecognition.enabled) {
+    if (store.option.imgRecognition.enabled && img.originalLoad !== 'browser') {
       if (
         store.option.upscaleProvider !== 'chainner' &&
         store.option.imgRecognition.upscale &&
@@ -51,6 +53,7 @@ export const ComicImg: Component<TComicImg & { index: number }> = (img) => {
         return img.upscaleUrl;
       return img.blobUrl;
     }
+    if (shared) return img.blobUrl;
     // 有些浏览器不支持显示带有 hash 标识的图片 url
     if (img.src.startsWith('blob:')) return img.src.replace(/#\..+/u, '');
     return img.src;
@@ -193,7 +196,8 @@ export const ComicImg: Component<TComicImg & { index: number }> = (img) => {
                       : 'chainnerOriginalUrl',
                     undefined,
                   );
-                } else handleImgError(img.src, e.currentTarget);
+                } else if (!handleSharedOriginalError(img.src, e.currentTarget))
+                  handleImgError(img.src, e.currentTarget);
               }}
               draggable="false"
               decoding="async"

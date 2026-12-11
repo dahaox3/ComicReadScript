@@ -46,20 +46,25 @@ export const pageHeightList = createThrottleMemo(() => {
 }, 100);
 
 /** 卷轴模式下每页位置 */
-export const pageTopList = createRootMemo(() => {
-  if (!isScrollMode()) return [];
-
-  const list = Array.from<number>({ length: store.pageList.length });
+const pageOffsets = createRootMemo(() => {
+  const tops: number[] = [];
+  let ordered = true;
+  if (!isScrollMode()) return { tops, ordered };
   const rows = scrollPageList();
+  const heights = pageHeightList();
+  const spacing = store.option.scrollMode.spacing * 7;
 
-  for (let top = 0, i = 0, rowIdx = 0; rowIdx < rows.length; rowIdx++) {
+  for (let top = 0, rowIdx = 0; rowIdx < rows.length; rowIdx++) {
     const row = rows[rowIdx];
-    for (let col = 0; col < row.length; col++) list[i + col] = top;
-    i += row.length;
-    top += pageHeightList()[rowIdx] + store.option.scrollMode.spacing * 7;
+    const end = tops.length + row.length;
+    while (tops.length < end) tops.push(top);
+    const step = heights[rowIdx] + spacing;
+    if (!(step >= 0)) ordered = false;
+    top += step;
   }
-  return list;
+  return { tops, ordered };
 });
+export const pageTopList = () => pageOffsets().tops;
 
 /** 卷轴模式下漫画流的总高度 */
 export const contentHeight = createRootMemo(() => {
@@ -76,10 +81,21 @@ export const getPageTop = (index: number) => {
 
 /** 找到卷轴模式下指定高度上显示的页面 */
 export const findTopPage = (top: number, initIndex = 0) => {
-  if (top > contentHeight()) return pageTopList().length - 1;
-
-  for (let i = initIndex; i < pageTopList().length; i++)
-    if (pageTopList()[i] > top) return i === 0 ? 0 : i - 1;
-
-  return pageTopList().length - 1;
+  const { tops, ordered } = pageOffsets();
+  if (tops.length === 0 || top > contentHeight()) return tops.length - 1;
+  // During a layout change the throttled row heights can still be incomplete.
+  if (!ordered) {
+    for (let i = initIndex; i < tops.length; i++)
+      if (tops[i] > top) return Math.max(0, i - 1);
+    return tops.length - 1;
+  }
+  let start = Math.max(0, Math.min(initIndex, tops.length));
+  let end = tops.length;
+  while (start < end) {
+    const mid = Math.floor((start + end) / 2);
+    if (tops[mid] > top) end = mid;
+    else start = mid + 1;
+  }
+  // In a multi-column row, equal offsets belong to its last page.
+  return Math.max(0, start - 1);
 };

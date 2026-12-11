@@ -19,7 +19,7 @@ const target = (
   priority,
 });
 
-const setup = (prioritizeVisible = false) => {
+const setup = (preloadLimit = 2, sending = true) => {
   const pending: {
     request: ImageRequest;
     resolve: (blob: Blob) => void;
@@ -28,6 +28,7 @@ const setup = (prioritizeVisible = false) => {
   const process = vi.fn<(request: ImageRequest) => Promise<Blob>>(
     (request) =>
       new Promise<Blob>((resolve, reject) => {
+        if (sending) request.onSending?.();
         pending.push({ request, resolve, reject });
       }),
   );
@@ -47,7 +48,7 @@ const setup = (prioritizeVisible = false) => {
   };
   const queue = new ReadingQueue({
     processor: { process, cancel, reprioritize },
-    prioritizeVisible,
+    preloadLimit,
     onResult,
     onState,
     onError,
@@ -75,7 +76,7 @@ describe('chaiNNer reading window', () => {
   });
 
   it('submits visible LAN pages before starting up to two preloads', async () => {
-    const state = setup(true);
+    const state = setup();
     const pages = [
       target('visible-left'),
       target('visible-right'),
@@ -103,7 +104,7 @@ describe('chaiNNer reading window', () => {
   });
 
   it('unblocks LAN preloads if the visible page upload fails', async () => {
-    const state = setup(true);
+    const state = setup();
     state.queue.reconcile(
       [target('visible'), target('next', 'original', 1)],
       new Set(['visible', 'next']),
@@ -128,6 +129,57 @@ describe('chaiNNer reading window', () => {
     expect(state.reprioritize).toHaveBeenCalledWith(
       state.pending[0].request.id,
       0,
+    );
+    state.queue.dispose();
+  });
+
+  it('gives Colab one preload slot and waits for visible promotion', async () => {
+    const state = setup(1);
+    const pages = [
+      target('visible'),
+      target('next', 'original', 1),
+      target('later', 'original', 2),
+    ];
+    const started = () => state.pending.map(({ request }) => request.source);
+    state.queue.reconcile(pages, new Set(pages.map((page) => page.url)));
+    expect(started()).toStrictEqual(['visible']);
+    state.pending[0].request.onSubmitted?.(0);
+    expect(started()).toStrictEqual(['visible', 'next']);
+    state.pending[1].request.onSubmitted?.(1);
+    let acknowledge!: () => void;
+    state.reprioritize.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          acknowledge = resolve;
+        }),
+    );
+    state.queue.reconcile(
+      [target('next'), target('later', 'original', 1)],
+      new Set(['next', 'later']),
+    );
+    expect(started()).toStrictEqual(['visible', 'next']);
+    expect(state.reprioritize).toHaveBeenCalledExactlyOnceWith(
+      state.pending[1].request.id,
+      0,
+    );
+    acknowledge();
+    await vi.waitFor(() =>
+      expect(started()).toStrictEqual(['visible', 'next', 'later']),
+    );
+    state.queue.dispose();
+  });
+
+  it('only cleans up a departed page when a submission was attempted', async () => {
+    const state = setup(1, false);
+    state.queue.reconcile([target('downloading')], new Set(['downloading']));
+    state.queue.reconcile([target('sending')], new Set(['sending']));
+    expect(state.cancel).not.toHaveBeenCalled();
+    state.pending[1].request.onSending?.();
+    state.queue.reconcile([target('current')], new Set(['current']));
+    for (const job of state.pending) job.resolve(new Blob());
+    await vi.waitFor(() => expect(state.onResult).toHaveBeenCalledOnce());
+    expect(state.cancel).toHaveBeenCalledExactlyOnceWith(
+      state.pending[1].request.id,
     );
     state.queue.dispose();
   });
@@ -198,6 +250,120 @@ describe('chaiNNer reading window', () => {
     state.queue.reconcile([target('page')], new Set(['page']));
     expect(state.process).toHaveBeenCalledOnce();
     expect(state.cancel).toHaveBeenCalledWith(state.pending[0].request.id);
+    state.queue.dispose();
+  });
+
+  it('reuses recent results on backtracking and evicts changed inputs', async () => {
+    const state = setup();
+    const page = { ...target('page'), downloadSource: 'blob:one' };
+    const previous = new Map([[page.key, page]]);
+    state.queue.reconcile([page], new Set([page.url]));
+    state.pending[0].resolve(new Blob(['original result']));
+    await vi.waitFor(() =>
+      expect(state.objectUrls.create).toHaveBeenCalledOnce(),
+    );
+    state.queue.reconcile([], new Set(), previous);
+    state.queue.reconcile([page], new Set([page.url]));
+    expect(state.process).toHaveBeenCalledOnce();
+    expect(state.objectUrls.revoke).not.toHaveBeenCalled();
+    state.queue.reconcile([], new Set(), previous);
+    state.queue.reconcile(
+      [{ ...page, downloadSource: 'blob:two' }],
+      new Set([page.url]),
+    );
+    expect(state.objectUrls.revoke).toHaveBeenCalledWith('blob:result-1');
+    expect(state.pending[1].request.source).toBe('blob:two');
+    state.queue.dispose();
+  });
+
+  it('reuses an adjacent Colab result only for the same chapter page', async () => {
+    const state = setup(1);
+    const page = {
+      ...target('https://example.com/image'),
+      chapterPage: {
+        chapter: 'https://example.com/chapter',
+        page: 2,
+        pageCount: 8,
+      },
+    };
+    const previous = new Map([[page.key, page]]);
+    const urls = new Set([page.url]);
+    state.queue.reconcile([page], urls);
+    state.pending[0].resolve(new Blob(['remote result']));
+    await vi.waitFor(() => expect(state.onResult).toHaveBeenCalledOnce());
+    state.queue.reconcile([], new Set(), previous);
+    state.queue.reconcile([page], urls);
+    expect(state.process).toHaveBeenCalledOnce();
+    expect(state.onResult).toHaveBeenLastCalledWith(page, 'blob:result-1');
+    state.queue.reconcile([], new Set(), previous);
+    const moved = { ...page, chapterPage: { ...page.chapterPage, page: 3 } };
+    state.queue.reconcile([moved], urls);
+    expect(state.objectUrls.revoke).toHaveBeenCalledExactlyOnceWith(
+      'blob:result-1',
+    );
+    expect(state.pending[1].request.chapterPage).toStrictEqual(
+      moved.chapterPage,
+    );
+    state.queue.dispose();
+  });
+
+  it('bounds offscreen result bytes and releases them on exit', async () => {
+    const state = setup();
+    const pages = [target('one'), target('two')];
+    state.queue.reconcile(pages, new Set(['one', 'two']));
+    for (const { resolve } of state.pending) {
+      const blob = new Blob();
+      Object.defineProperty(blob, 'size', { value: 20 * 1024 * 1024 });
+      resolve(blob);
+    }
+    await vi.waitFor(() =>
+      expect(state.objectUrls.create).toHaveBeenCalledTimes(2),
+    );
+    state.queue.reconcile(
+      [],
+      new Set(),
+      new Map(pages.toReversed().map((p) => [p.key, p])),
+    );
+    expect(state.objectUrls.revoke).toHaveBeenCalledExactlyOnceWith(
+      'blob:result-1',
+    );
+    state.queue.dispose();
+    expect(state.objectUrls.revoke).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps at most two completed neighbours in either direction', async () => {
+    const state = setup();
+    const pages = ['before', 'after', 'further'].map((url) => target(url));
+    state.queue.reconcile(pages, new Set(pages.map((page) => page.url)));
+    for (const job of state.pending) job.resolve(new Blob(['result']));
+    await vi.waitFor(() =>
+      expect(state.objectUrls.create).toHaveBeenCalledTimes(3),
+    );
+    state.queue.reconcile(
+      [],
+      new Set(),
+      new Map(pages.map((page) => [page.key, page])),
+    );
+    expect(state.objectUrls.revoke).toHaveBeenCalledExactlyOnceWith(
+      'blob:result-3',
+    );
+    state.queue.reconcile([pages[1]], new Set([pages[1].url]));
+    expect(state.onResult).toHaveBeenLastCalledWith(pages[1], 'blob:result-2');
+    expect(state.process).toHaveBeenCalledTimes(3);
+    state.queue.dispose();
+  });
+
+  it('cancels the URL request if a page supplies a different input Blob', () => {
+    const state = setup();
+    const page = target('page');
+    const urls = new Set([page.url]);
+    state.queue.reconcile([page], urls);
+    state.queue.reconcile(
+      [{ ...page, downloadSource: 'blob:replacement' }],
+      urls,
+    );
+    expect(state.pending[0].request.signal.aborted).toBe(true);
+    expect(state.pending[1].request.source).toBe('blob:replacement');
     state.queue.dispose();
   });
 });

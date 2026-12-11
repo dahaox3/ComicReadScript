@@ -1,5 +1,6 @@
 import { createEffectOn, debounce, log, t } from 'helper';
-import { downloadImgHeaders as headers, request } from 'request';
+import { downloadImg } from 'request';
+import { batch } from 'solid-js';
 
 import { setState, store } from '../../store';
 import { getImg, getImgIndexs } from '../helper';
@@ -9,7 +10,7 @@ import { imgList } from '../memo';
 import { showImgList } from '../renderPage';
 import { translationAll } from '../translation';
 import { updateImgLoadType } from './scheduler';
-import { loadState } from './state';
+import { forgetOriginalBytes, loadState, rememberOriginalBytes } from './state';
 
 /** 重新加载错误图片 */
 export const reloadImg = (url: string) => {
@@ -83,61 +84,113 @@ createEffectOn(
   { defer: true },
 );
 
-const timeoutAbort = (url: string) => {
-  if (!loadState.abortMap.has(url)) return;
-  loadState.abortMap.get(url)!.abort();
-  loadState.abortMap.delete(url);
-  handleImgError(url);
+const loadWithBrowser = (url: string) => {
+  const img = store.imgMap[url];
+  if (img?.originalLoad !== 'shared') return;
+  if (img.blobUrl) URL.revokeObjectURL(img.blobUrl);
+  forgetOriginalBytes(img);
+  batch(() => {
+    loadState.unloadedUrlSet.add(url);
+    loadState.loadingUrlSet.add(url);
+    setState('imgMap', url, {
+      blobUrl: undefined,
+      loadType: 'loading',
+      originalLoad: 'browser',
+      progress: undefined,
+    });
+  });
+};
+
+export const handleSharedOriginalError = (
+  url: string,
+  element: HTMLImageElement,
+) => {
+  const img = store.imgMap[url];
+  if (
+    !element.isConnected ||
+    img?.originalLoad !== 'shared' ||
+    img.blobUrl !== element.src
+  )
+    return false;
+  loadWithBrowser(url);
+  return true;
+};
+
+const downloadOriginal = async (url: string) => {
+  const img = store.imgMap[url];
+  const task = { img, controller: new AbortController() };
+  const { signal } = task.controller;
+  const finish = () => {
+    if (loadState.abortMap.get(url) !== task) return false;
+    loadState.abortMap.delete(url);
+    timeout.clear();
+    return store.imgMap[url] === img;
+  };
+  const failed = () => {
+    if (!finish()) return;
+    task.controller.abort();
+    if (img.originalLoad === 'shared') loadWithBrowser(url);
+    else handleImgError(url);
+  };
+  // Slow transfers may finish as long as they continue making progress.
+  const timeout = debounce(failed, 3000);
+  signal.addEventListener('abort', timeout.clear, { once: true });
+  loadState.abortMap.set(url, task);
+  timeout();
+  let blob: Blob;
+  try {
+    blob = await downloadImg(url, {
+      signal,
+      timeout: 0,
+      noTip: true,
+      onprogress({ loaded, total }) {
+        if (loadState.abortMap.get(url) !== task || store.imgMap[url] !== img)
+          return;
+        if (total > 0)
+          setState('imgMap', url, 'progress', (loaded / total) * 100);
+        timeout();
+      },
+    });
+    if (!blob?.size || blob.type.startsWith('text/html')) {
+      failed();
+      return;
+    }
+  } catch {
+    failed();
+    return;
+  }
+  if (!finish()) return;
+  const blobUrl = URL.createObjectURL(blob);
+  rememberOriginalBytes(img, blobUrl, blob);
+  batch(() => {
+    setState('imgMap', url, { blobUrl, progress: undefined });
+    handleImgLoaded(url);
+  });
 };
 
 createEffectOn(
-  () => new Set(loadState.loadingUrlSet),
-  (downImgList, prevImgList) => {
-    if (!store.option.imgRecognition.enabled) return;
-
-    if (prevImgList) {
-      // 中断取消下载的图片
-      for (const url of prevImgList) {
-        if (downImgList.has(url) || !loadState.abortMap.has(url)) continue;
-        loadState.abortMap.get(url)?.abort();
-        loadState.abortMap.delete(url);
-        log(`中断下载 ${url}`);
-      }
+  () => {
+    const recognition = store.option.imgRecognition.enabled;
+    const downloads = new Set<string>();
+    for (const url of loadState.loadingUrlSet) {
+      const img = store.imgMap[url];
+      if (
+        img &&
+        !img.blobUrl &&
+        img.originalLoad !== 'browser' &&
+        (recognition || img.originalLoad === 'shared')
+      )
+        downloads.add(url);
     }
-
-    for (const url of downImgList) {
-      if (loadState.abortMap.has(url) || store.imgMap[url].blobUrl) continue;
-
-      const controller = new AbortController();
-      const handleTimeout = debounce(() => timeoutAbort(url), 1000 * 3);
-      controller.signal.addEventListener('abort', handleTimeout.clear);
-      loadState.abortMap.set(url, controller);
-      handleTimeout();
-      void request<Blob>(url, {
-        responseType: 'blob',
-        retryFetch: true,
-        signal: controller.signal,
-        // Progress resets the inactivity timer above. A slow, active transfer can finish.
-        timeout: 0,
-        noTip: true,
-        headers,
-        onerror: () => handleImgError(url),
-        onprogress({ loaded, total }) {
-          if (!Reflect.has(store.imgMap, url)) return;
-          setState('imgMap', url, 'progress', (loaded / total) * 100);
-          // 一段时间内都没进度后超时中断
-          handleTimeout();
-        },
-        onload({ response }) {
-          loadState.abortMap.delete(url);
-          if (!Reflect.has(store.imgMap, url)) return;
-          setState('imgMap', url, {
-            blobUrl: URL.createObjectURL(response),
-            progress: undefined,
-          });
-          handleImgLoaded(url);
-        },
-      });
+    return downloads;
+  },
+  (downloads) => {
+    for (const [url, task] of loadState.abortMap) {
+      if (downloads.has(url) && store.imgMap[url] === task.img) continue;
+      loadState.abortMap.delete(url);
+      task.controller.abort();
     }
+    for (const url of downloads)
+      if (!loadState.abortMap.has(url)) void downloadOriginal(url);
   },
 );

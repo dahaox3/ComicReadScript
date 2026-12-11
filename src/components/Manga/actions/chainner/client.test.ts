@@ -69,45 +69,76 @@ describe('chaiNNer client', () => {
     }
   });
 
-  it('waits for LAN state changes without a timer before fetching the PNG', async () => {
-    const serverUrl = 'http://192.168.1.12:5004';
-    const client = new BridgeClient({ serverUrl, token: '' });
-    const blob = new Blob(['result'], { type: 'image/png' });
+  it.each([config.serverUrl, 'http://192.168.1.12:5004'])(
+    'waits for state changes at %s without a polling timer',
+    async (serverUrl) => {
+      const client = new BridgeClient({ ...config, serverUrl });
+      const blob = new Blob(['result'], { type: 'image/png' });
+      transport.request
+        .mockResolvedValueOnce(
+          response(200, {
+            protocol: 1,
+            fingerprint: 'work',
+            binary_upload: true,
+            wait_for_state: true,
+          }),
+        )
+        .mockResolvedValueOnce(response(200, { state: 'queued' }))
+        .mockResolvedValueOnce(response(200, { state: 'processing' }))
+        .mockResolvedValueOnce(response(200, { state: 'ready' }))
+        .mockResolvedValueOnce(response(200, blob));
+      await client.status();
+      const onSubmitted = vi.fn<(priority: number) => void>();
+      await expect(
+        client.process({
+          source: 'blob:page',
+          id: 'page',
+          priority: 0,
+          signal: new AbortController().signal,
+          onSubmitted,
+          onState: vi.fn<(state: string) => void>(),
+        }),
+      ).resolves.toBe(blob);
+      expect(onSubmitted).toHaveBeenCalledWith(0);
+      expect(
+        transport.request.mock.calls.map(([url]) => url.replace(serverUrl, '')),
+      ).toStrictEqual([
+        '/v1/status',
+        '/v1/jobs?request_id=page&priority=0',
+        '/v1/jobs/page?wait_while=queued',
+        '/v1/jobs/page?wait_while=processing',
+        '/v1/jobs/page/result',
+      ]);
+    },
+  );
+
+  it('uploads the exact original Blob supplied by the reader without a download', async () => {
+    const client = new BridgeClient(config);
+    const sourceBlob = new Blob(['encoded original'], { type: 'image/png' });
+    const result = new Blob(['encoded result'], { type: 'image/png' });
     transport.request
       .mockResolvedValueOnce(
         response(200, {
           protocol: 1,
           fingerprint: 'work',
           binary_upload: true,
-          wait_for_state: true,
         }),
       )
-      .mockResolvedValueOnce(response(200, { state: 'queued' }))
-      .mockResolvedValueOnce(response(200, { state: 'processing' }))
       .mockResolvedValueOnce(response(200, { state: 'ready' }))
-      .mockResolvedValueOnce(response(200, blob));
+      .mockResolvedValueOnce(response(200, result));
     await client.status();
-    const onSubmitted = vi.fn<(priority: number) => void>();
     await expect(
       client.process({
-        source: 'blob:page',
+        source: 'blob:displayed-original',
+        sourceBlob,
         id: 'page',
         priority: 0,
         signal: new AbortController().signal,
-        onSubmitted,
         onState: vi.fn<(state: string) => void>(),
       }),
-    ).resolves.toBe(blob);
-    expect(onSubmitted).toHaveBeenCalledWith(0);
-    expect(
-      transport.request.mock.calls.map(([url]) => url.replace(serverUrl, '')),
-    ).toStrictEqual([
-      '/v1/status',
-      '/v1/jobs?request_id=page&priority=0',
-      '/v1/jobs/page?wait_while=queued',
-      '/v1/jobs/page?wait_while=processing',
-      '/v1/jobs/page/result',
-    ]);
+    ).resolves.toBe(result);
+    expect(transport.downloadImg).not.toHaveBeenCalled();
+    expect(transport.request.mock.calls[1][1].data).toBe(sourceBlob);
   });
 
   it('sends only chapter metadata to a Colab relay and receives the processed page', async () => {
@@ -188,6 +219,55 @@ describe('chaiNNer client', () => {
     await expect(pending).rejects.toThrow('Aborted');
     expect(transport.request).not.toHaveBeenCalled();
     expect(transport.downloadImg).not.toHaveBeenCalled();
+  });
+
+  it('counts relay round-trip time toward the next poll interval', async () => {
+    const client = new BridgeClient({
+      serverUrl: 'https://script.google.com/macros/s/fake-deployment/exec',
+      token: 'test-mobile-token-0123456789-abcdef',
+    });
+    transport.request
+      .mockResolvedValueOnce(
+        response(200, {
+          status: 200,
+          data: {
+            protocol: 1,
+            chapter_requests: true,
+            inline_result: true,
+            fingerprint: 'work',
+          },
+        }),
+      )
+      .mockImplementationOnce(async () => {
+        await new Promise<void>((resolve) => {
+          setTimeout(resolve, 500);
+        });
+        return response(200, { status: 200, data: { state: 'queued' } });
+      })
+      .mockResolvedValueOnce(
+        response(200, {
+          status: 200,
+          data: { state: 'ready', image: 'b2s=', mime: 'image/webp' },
+        }),
+      );
+    await client.status();
+    const pending = client.process({
+      source: 'https://example.com/image',
+      chapterPage: {
+        chapter: 'https://example.com/chapter',
+        page: 1,
+        pageCount: 5,
+      },
+      id: 'page-1',
+      priority: 0,
+      signal: new AbortController().signal,
+      onState: vi.fn<(state: string) => void>(),
+    });
+    await vi.advanceTimersByTimeAsync(849);
+    expect(transport.request).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(2);
+    expect(transport.request).toHaveBeenCalledTimes(3);
+    await expect((await pending).text()).resolves.toBe('ok');
   });
 
   it('retries queue backpressure without re-downloading or changing request identity', async () => {
