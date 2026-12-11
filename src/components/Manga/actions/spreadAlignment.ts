@@ -3,6 +3,15 @@ import { downloadImg } from 'request';
 import { createSignal } from 'solid-js';
 
 import {
+  type GutterMark,
+  type GutterSide,
+  confirmGutters,
+  detectGutter,
+  gutterSamplesAcrossPage,
+  gutterStripWidth,
+  luminanceAt,
+} from '../gutterMatch';
+import {
   type PageEdges,
   confidentSpreads,
   edgeHeight,
@@ -24,9 +33,11 @@ type SavedPair = {
   rejected: boolean;
 };
 type SavedWide = { src: string; width: number; height: number };
+type SavedGutter = { src: string; side: GutterSide };
 type SavedLayout = {
   pairs: SavedPair[];
   wide: Record<number, SavedWide>;
+  gutters?: Record<number, SavedGutter>;
 };
 
 const newLayout = (): SavedLayout => ({ pairs: [], wide: {} });
@@ -150,6 +161,19 @@ export const alignedSpreads = (dir: Direction) =>
       .map(({ index }) => index),
   );
 
+export const gutterSlots = (dir: Direction) => {
+  const slots = new Map<number, 0 | 1>();
+  const firstSide = dir === 'rtl' ? 'left' : 'right';
+  for (const [key, { src, side }] of Object.entries(
+    savedLayout().gutters ?? {},
+  )) {
+    const index = Number(key);
+    if (src === chapterSources[index])
+      slots.set(index, side === firstSide ? 0 : 1);
+  }
+  return slots;
+};
+
 export const rejectSpread = (index: number, dir: Direction) => {
   const pair = chapterPairs(dir).find(
     (match) => match.index === index && !match.rejected,
@@ -188,7 +212,23 @@ export const rememberWidePages = (state: State, pageList: PageList) => {
   if (changed) saveLayout({ ...data, wide });
 };
 
-export const commitSpreadMatches = (state: State) => {
+const recognizedGutters = (directPairs: readonly SavedPair[]) => {
+  const blocked = new Set<number>();
+  for (const { index, rejected } of directPairs) {
+    if (rejected) continue;
+    blocked.add(index);
+    blocked.add(index + 1);
+  }
+  const marks = new Map<number, GutterMark>();
+  for (const [index, url] of chapterUrls.entries()) {
+    if (blocked.has(index)) continue;
+    const gutter = sources.get(url)?.gutter;
+    if (gutter) marks.set(index, gutter);
+  }
+  return confirmGutters(marks);
+};
+
+export const commitSpreadAlignment = (state: State) => {
   const { dir } = state.option;
   const check = String(sampleVersion) + dir;
   if (check === lastCandidateCheck) return false;
@@ -231,9 +271,20 @@ export const commitSpreadMatches = (state: State) => {
       rejected: false,
     });
   }
-  if (added.length === 0) return false;
   const data = savedLayout();
-  saveLayout({ ...data, pairs: [...data.pairs, ...added] });
+  const gutters = { ...data.gutters };
+  let changed = added.length > 0;
+  for (const [index, side] of recognizedGutters([
+    ...chapterPairs(dir),
+    ...added,
+  ])) {
+    const src = chapterSources[index];
+    if (gutters[index]?.src === src && gutters[index].side === side) continue;
+    gutters[index] = { src, side };
+    changed = true;
+  }
+  if (!changed) return false;
+  saveLayout({ ...data, pairs: [...data.pairs, ...added], gutters });
   return true;
 };
 
@@ -244,14 +295,14 @@ const sampleEdges = (
 ): PageEdges | null => {
   if (width < 64 || height < 128 || width / height > 0.88) return null;
   const canvas = document.createElement('canvas');
-  canvas.width = 4;
+  canvas.width = 4 + 2 * gutterStripWidth;
   canvas.height = edgeHeight;
   const ctx = canvas.getContext('2d', { willReadFrequently: true });
   if (!ctx) return null;
   const depth = Math.max(1, Math.round(width * 0.0015));
   ctx.imageSmoothingQuality = 'high';
   ctx.fillStyle = '#fff';
-  ctx.fillRect(0, 0, 4, edgeHeight);
+  ctx.fillRect(0, 0, canvas.width, edgeHeight);
   ctx.drawImage(image, 0, 0, 2 * depth, height, 0, 0, 2, edgeHeight);
   ctx.drawImage(
     image,
@@ -267,10 +318,7 @@ const sampleEdges = (
   const { data } = ctx.getImageData(0, 0, 4, edgeHeight);
   const columns = Array.from({ length: 4 }, () => new Uint8Array(edgeHeight));
   for (const [col, column] of columns.entries()) {
-    const at = (row: number) => {
-      const i = (row * 4 + col) * 4;
-      return (54 * data[i] + 183 * data[i + 1] + 19 * data[i + 2]) >> 8;
-    };
+    const at = (row: number) => luminanceAt(data, (row * 4 + col) * 4);
     column[0] = at(0);
     column[edgeHeight - 1] = at(edgeHeight - 1);
     for (let row = 1; row < edgeHeight - 1; row += 1) {
@@ -278,11 +326,27 @@ const sampleEdges = (
       column[row] = (at(row - 1) + 2 * at(row) + at(row + 1)) >> 2;
     }
   }
+  const strip = gutterStripWidth;
+  const stripWidth = (width * strip) / gutterSamplesAcrossPage;
+  ctx.drawImage(image, 0, 0, stripWidth, height, 4, 0, strip, edgeHeight);
+  ctx.drawImage(
+    image,
+    width - stripWidth,
+    0,
+    stripWidth,
+    height,
+    4 + strip,
+    0,
+    strip,
+    edgeHeight,
+  );
+  const margin = ctx.getImageData(4, 0, 2 * strip, edgeHeight);
   return {
     width,
     height,
     left: { outer: columns[0], inner: columns[1] },
     right: { outer: columns[3], inner: columns[2] },
+    gutter: detectGutter(margin.data, edgeHeight),
   };
 };
 

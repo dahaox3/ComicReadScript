@@ -24,6 +24,37 @@ const testWide = (
 };
 
 describe('跨页处理', () => {
+  it('uses binding margins to put a chapter opener on the second side', () => {
+    const pages = Array.from({ length: 8 }, () => ({ type: '' }) as ComicImg);
+    const slots = new Map<number, 0 | 1>([
+      [0, 1],
+      [1, 0],
+      [3, 0],
+      [4, 1],
+      [5, 0],
+      [6, 1],
+    ]);
+    const fill: FillEffect = { '-1': false };
+    expect(
+      handleComicData(pages, fill, { slots, conservative: true }),
+    ).toStrictEqual([
+      [-1, 0],
+      [1, 2],
+      [3, 4],
+      [5, 6],
+      [7, -1],
+    ]);
+    expect(fill[-1]).toBe(true);
+    expect(
+      handleComicData(pages, { '-1': 0 }, { slots, conservative: true }),
+    ).toStrictEqual([
+      [0, 1],
+      [2, 3],
+      [4, 5],
+      [6, 7],
+    ]);
+  });
+
   it('pairs split spreads and repairs more than one offset in a chapter', () => {
     const pages = Array.from({ length: 12 }, () => ({ type: '' }) as ComicImg);
     const list = handleComicData(

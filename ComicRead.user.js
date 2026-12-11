@@ -3,7 +3,7 @@
 // @name:en         ComicRead chaiNNer
 // @name:ru         ComicRead chaiNNer
 // @namespace       dahaox3/ComicReadScript/chainner
-// @version         12.15.0-chainner.11
+// @version         12.15.0-chainner.12
 // @description     为漫画站增加双页阅读、翻译等优化体验的增强功能。百合会（记录阅读历史、自动签到等）、百合会新站、E-Hentai（关联外站、快捷收藏、标签染色、识别广告页等）、nhentai（彻底屏蔽漫画、无限滚动）、Yurifans（自动签到）、拷贝漫画(copymanga)（显示最后阅读记录、解锁隐藏漫画）、再漫画、漫画柜(manhuagui)、动漫屋(dm5)、mangabz、komiic、無限動漫、绅士漫画(wnacg)、禁漫天堂、NoyAcg、熱辣漫畫、hanime1、E-Hentai 镜像站、hitomi、hdoujin、SchaleNetwork、nude-moon、HentaiZap、IMHentai、HentaiEra、HentaiEnvy、EAHentai、HentaiNexus、AsmHentai、3Hentai、MangaDex、welovemanga、kisslove(klz9)、Pawchive、kemono、nekohouse、Pixiv、微博、明日方舟泰拉记事社、Postimages、ニコニコ漫画、最前線、芸能ヌード、Suwayomi、LANraragi
 // @description:en  Add dual-page reading, translation and other enhancements to comic sites. E-Hentai (Associate nhentai, Quick favorite, Colorize tags, Floating tag list, etc.) | nhentai (Totally block comics, Auto page turning) | E-Hentai 镜像站 | hitomi | hdoujin | SchaleNetwork | nude-moon | HentaiZap | IMHentai | HentaiEra | HentaiEnvy | EAHentai | HentaiNexus | AsmHentai | 3Hentai | Pawchive | kemono | nekohouse | MangaDex | welovemanga | kisslove(klz9)
 // @description:ru  Добавляет расширенные функции для удобства на сайт, такие как двухстраничный режим и перевод.
@@ -3613,7 +3613,7 @@ const isWideImg = (img) => {
 	}
 };
 /** 根据填充页设置双页排列单页图片 */
-const arrangeImg = (pageList, fill, spreads) => {
+const arrangeImg = (pageList, fill, { spreads, slots }) => {
 	if (pageList.length === 0) return [];
 	const newPageList = [];
 	let waiting = fill ? -1 : void 0;
@@ -3624,10 +3624,17 @@ const arrangeImg = (pageList, fill, spreads) => {
 			newPageList.push([index, index + 1]);
 			waiting = void 0;
 			position += 1;
-		} else if (waiting === void 0) waiting = index;
-		else {
-			newPageList.push([waiting, index]);
-			waiting = void 0;
+		} else {
+			const slot = slots?.get(index);
+			if (slot === 0) {
+				if (waiting !== void 0 && waiting !== -1) newPageList.push([waiting, -1]);
+				waiting = void 0;
+			} else if (slot === 1 && waiting === void 0) waiting = -1;
+			if (waiting === void 0) waiting = index;
+			else {
+				newPageList.push([waiting, index]);
+				waiting = void 0;
+			}
 		}
 	}
 	if (waiting !== void 0 && waiting !== -1) newPageList.push([waiting, -1]);
@@ -3644,11 +3651,17 @@ const computeAccuracy = (imgList, pageList) => {
 	return accuracy;
 };
 /** 自动切换填充页设置到左右页正确率更高的情况 */
-const arrangePage = (pageList, { imgList, fillEffect, nowFillIndex, switchFill, spreads }) => {
+const arrangePage = (pageList, { imgList, fillEffect, nowFillIndex, switchFill, spreads, slots }) => {
+	const manual = typeof fillEffect[nowFillIndex] === "number";
+	const firstSlot = slots.get(pageList[0]);
+	if (!manual && firstSlot !== void 0) fillEffect[nowFillIndex] = firstSlot === 1;
 	const fill = Boolean(fillEffect[nowFillIndex]);
-	const newPageList = arrangeImg(pageList, fill, spreads);
-	if (!switchFill || typeof fillEffect[nowFillIndex] === "number" || pageList.some((index) => spreads.has(index))) return newPageList;
-	const anotherPageList = arrangeImg(pageList, !fill, spreads);
+	const newPageList = arrangeImg(pageList, fill, {
+		spreads,
+		slots: manual ? void 0 : slots
+	});
+	if (!switchFill || manual || pageList.some((index) => spreads.has(index))) return newPageList;
+	const anotherPageList = arrangeImg(pageList, !fill, { spreads });
 	const anotherAccuracy = computeAccuracy(imgList, anotherPageList);
 	if (anotherAccuracy === 0) return newPageList;
 	if (anotherAccuracy <= computeAccuracy(imgList, newPageList)) return newPageList;
@@ -3657,13 +3670,14 @@ const arrangePage = (pageList, { imgList, fillEffect, nowFillIndex, switchFill, 
 	return anotherPageList;
 };
 /** 根据图片比例和填充页设置对漫画图片进行排列 */
-const handleComicData = (imgList, fillEffect, { switchFill, spreads = /* @__PURE__ */ new Set(), conservative } = {}) => {
+const handleComicData = (imgList, fillEffect, { switchFill, spreads = /* @__PURE__ */ new Set(), conservative, slots = /* @__PURE__ */ new Map() } = {}) => {
 	const context = {
 		imgList,
 		fillEffect,
 		nowFillIndex: -1,
 		switchFill,
-		spreads
+		spreads,
+		slots
 	};
 	const pageList = [];
 	const cacheList = [];
@@ -3674,7 +3688,7 @@ const handleComicData = (imgList, fillEffect, { switchFill, spreads = /* @__PURE
 			if (Reflect.has(fillEffect, i)) Reflect.deleteProperty(fillEffect, i);
 			continue;
 		}
-		if (typeof fillEffect[context.nowFillIndex] === "boolean" && i < imgList.length - 2 && !cacheList.some((index) => spreads.has(index)) && (!conservative || img.width !== void 0 && img.height !== void 0 && img.width / img.height >= 1.15) && (cacheList.length + (fillEffect[context.nowFillIndex] ? 1 : 0)) % 2 === 1) fillEffect[context.nowFillIndex] = !fillEffect[context.nowFillIndex];
+		if (typeof fillEffect[context.nowFillIndex] === "boolean" && i < imgList.length - 2 && !cacheList.some((index) => spreads.has(index) || slots.has(index)) && (!conservative || img.width !== void 0 && img.height !== void 0 && img.width / img.height >= 1.15) && (cacheList.length + (fillEffect[context.nowFillIndex] ? 1 : 0)) % 2 === 1) fillEffect[context.nowFillIndex] = !fillEffect[context.nowFillIndex];
 		pageList.push(...arrangePage(cacheList, context), [i]);
 		cacheList.length = 0;
 		if (fillEffect[i] === void 0) fillEffect[i] = false;
@@ -3911,6 +3925,71 @@ const abreastShowColumn = helper.createThrottleMemo(() => {
 const abreastContentWidth = helper.createRootMemo(() => abreastArea().columns.length * abreastColumnWidth() + (abreastArea().columns.length - 1) * store.option.scrollMode.spacing * 7);
 /** 并排卷轴模式下的最大滚动距离 */
 const abreastScrollWidth = helper.createRootMemo(() => abreastContentWidth() - store.rootSize.width);
+const luminanceAt = (rgba, index) => 54 * rgba[index] + 183 * rgba[index + 1] + 19 * rgba[index + 2] >> 8;
+/** Find a frame line that consistently starts immediately after the margin. */
+const findFrame = (rgba, height, side) => {
+	const strip = 24;
+	const bands = Array.from({ length: 4 }, () => new Uint16Array(strip));
+	const rows = height - 16;
+	for (let y = 8; y < height - 8; y += 1) {
+		const line = y * 2 * strip;
+		for (let x = 0; x < strip; x += 1) {
+			const column = side === "left" ? x : 47 - x;
+			if (luminanceAt(rgba, (line + column) * 4) > 184) continue;
+			bands[Math.floor((y - 8) * 4 / rows)][x] += 1;
+			break;
+		}
+	}
+	let inset = 0;
+	let coverage = 0;
+	for (let x = 5; x < 22; x += 1) {
+		const group = bands.map((band) => band[x - 1] + band[x] + band[x + 1]);
+		if (group.filter((count) => count >= rows * .095).length < 3) continue;
+		const fraction = group.reduce((total, count) => total + count, 0) / rows;
+		if (fraction <= coverage) continue;
+		inset = x;
+		coverage = fraction;
+	}
+	return {
+		inset,
+		coverage
+	};
+};
+const detectGutter = (rgba, height) => {
+	const left = findFrame(rgba, height, "left");
+	const right = findFrame(rgba, height, "right");
+	if (Math.abs(left.coverage - right.coverage) < .16) return;
+	const side = left.coverage > right.coverage ? "left" : "right";
+	const frame = side === "left" ? left : right;
+	if (frame.coverage < .58) return;
+	return {
+		side,
+		inset: frame.inset
+	};
+};
+const phase = ([index, { side }]) => (side === "left" ? 0 : 1) ^ index % 2;
+/** A repeated inset on alternating pages distinguishes a binding margin from a panel border. */
+const confirmGutters = (marks) => {
+	const confirmed = /* @__PURE__ */ new Map();
+	const run = [];
+	const finishRun = () => {
+		if (run.length < 4) return;
+		const leftCount = run.filter(([, mark]) => mark.side === "left").length;
+		if (leftCount < 2 || run.length - leftCount < 2) return;
+		for (const [index, { side }] of run) confirmed.set(index, side);
+	};
+	for (const entry of [...marks].toSorted(([a], [b]) => a - b)) {
+		const [first] = run;
+		const last = run.at(-1);
+		if (first && last && (entry[0] - last[0] > 3 || phase(entry) !== phase(first) || Math.abs(entry[1].inset - first[1].inset) > 3)) {
+			finishRun();
+			run.length = 0;
+		}
+		run.push(entry);
+	}
+	finishRun();
+	return confirmed;
+};
 //#endregion
 //#region src/components/Manga/spreadMatch.ts
 const measure = (a, b, shift) => {
@@ -4126,6 +4205,15 @@ const saveLayout = (data) => {
 };
 const chapterPairs = (dir) => savedLayout().pairs.filter(({ index, first, second, dir: savedDir }) => savedDir === dir && first === chapterSources[index] && second === chapterSources[index + 1]);
 const alignedSpreads = (dir) => new Set(chapterPairs(dir).filter(({ rejected }) => !rejected).map(({ index }) => index));
+const gutterSlots = (dir) => {
+	const slots = /* @__PURE__ */ new Map();
+	const firstSide = dir === "rtl" ? "left" : "right";
+	for (const [key, { src, side }] of Object.entries(savedLayout().gutters ?? {})) {
+		const index = Number(key);
+		if (src === chapterSources[index]) slots.set(index, side === firstSide ? 0 : 1);
+	}
+	return slots;
+};
 const rejectSpread = (index, dir) => {
 	const pair = chapterPairs(dir).find((match) => match.index === index && !match.rejected);
 	if (!pair) return false;
@@ -4165,7 +4253,22 @@ const rememberWidePages = (state, pageList) => {
 		wide
 	});
 };
-const commitSpreadMatches = (state) => {
+const recognizedGutters = (directPairs) => {
+	const blocked = /* @__PURE__ */ new Set();
+	for (const { index, rejected } of directPairs) {
+		if (rejected) continue;
+		blocked.add(index);
+		blocked.add(index + 1);
+	}
+	const marks = /* @__PURE__ */ new Map();
+	for (const [index, url] of chapterUrls.entries()) {
+		if (blocked.has(index)) continue;
+		const gutter = sources.get(url)?.gutter;
+		if (gutter) marks.set(index, gutter);
+	}
+	return confirmGutters(marks);
+};
+const commitSpreadAlignment = (state) => {
 	const { dir } = state.option;
 	const check = String(sampleVersion) + dir;
 	if (check === lastCandidateCheck) return false;
@@ -4196,38 +4299,52 @@ const commitSpreadMatches = (state) => {
 			rejected: false
 		});
 	}
-	if (added.length === 0) return false;
 	const data = savedLayout();
+	const gutters = { ...data.gutters };
+	let changed = added.length > 0;
+	for (const [index, side] of recognizedGutters([...chapterPairs(dir), ...added])) {
+		const src = chapterSources[index];
+		if (gutters[index]?.src === src && gutters[index].side === side) continue;
+		gutters[index] = {
+			src,
+			side
+		};
+		changed = true;
+	}
+	if (!changed) return false;
 	saveLayout({
 		...data,
-		pairs: [...data.pairs, ...added]
+		pairs: [...data.pairs, ...added],
+		gutters
 	});
 	return true;
 };
 const sampleEdges = (image, width, height) => {
 	if (width < 64 || height < 128 || width / height > .88) return null;
 	const canvas = document.createElement("canvas");
-	canvas.width = 4;
+	canvas.width = 52;
 	canvas.height = 192;
 	const ctx = canvas.getContext("2d", { willReadFrequently: true });
 	if (!ctx) return null;
 	const depth = Math.max(1, Math.round(width * .0015));
 	ctx.imageSmoothingQuality = "high";
 	ctx.fillStyle = "#fff";
-	ctx.fillRect(0, 0, 4, 192);
+	ctx.fillRect(0, 0, canvas.width, 192);
 	ctx.drawImage(image, 0, 0, 2 * depth, height, 0, 0, 2, 192);
 	ctx.drawImage(image, width - 2 * depth, 0, 2 * depth, height, 2, 0, 2, 192);
 	const { data } = ctx.getImageData(0, 0, 4, 192);
 	const columns = Array.from({ length: 4 }, () => /* @__PURE__ */ new Uint8Array(192));
 	for (const [col, column] of columns.entries()) {
-		const at = (row) => {
-			const i = (row * 4 + col) * 4;
-			return 54 * data[i] + 183 * data[i + 1] + 19 * data[i + 2] >> 8;
-		};
+		const at = (row) => luminanceAt(data, (row * 4 + col) * 4);
 		column[0] = at(0);
 		column[191] = at(191);
 		for (let row = 1; row < 191; row += 1) column[row] = at(row - 1) + 2 * at(row) + at(row + 1) >> 2;
 	}
+	const strip = 24;
+	const stripWidth = width * strip / 200;
+	ctx.drawImage(image, 0, 0, stripWidth, height, 4, 0, strip, 192);
+	ctx.drawImage(image, width - stripWidth, 0, stripWidth, height, 28, 0, strip, 192);
+	const margin = ctx.getImageData(4, 0, 48, 192);
 	return {
 		width,
 		height,
@@ -4238,7 +4355,8 @@ const sampleEdges = (image, width, height) => {
 		right: {
 			outer: columns[3],
 			inner: columns[2]
-		}
+		},
+		gutter: detectGutter(margin.data, 192)
 	};
 };
 const isOriginal = (url, element, img) => {
@@ -4355,7 +4473,8 @@ const updatePageData = (state) => {
 	}), state.fillEffect, {
 		switchFill: !autoAlign && state.option.imgRecognition.pageFill,
 		spreads: autoAlign ? alignedSpreads(state.option.dir) : void 0,
-		conservative: autoAlign
+		conservative: autoAlign,
+		slots: autoAlign ? gutterSlots(state.option.dir) : void 0
 	});
 	if (autoAlign) rememberWidePages(state, newPageList);
 	if (helper.isEqual(state.pageList, newPageList)) return;
@@ -4374,7 +4493,7 @@ const updateRecognizedLayout = () => {
 };
 const commitPageData = (state) => {
 	if (!canAutoAlign(state)) return;
-	if (commitSpreadMatches(state) || recognitionPending) updatePageData(state);
+	if (commitSpreadAlignment(state) || recognitionPending) updatePageData(state);
 };
 const goToSourceImage = (state, index, apply = true) => {
 	if (apply) commitPageData(state);

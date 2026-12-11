@@ -1,9 +1,12 @@
+import { type GutterMark } from './gutterMatch';
+
 /** Low-resolution luminance profiles from the two outermost strips of a page. */
 export type PageEdges = {
   width: number;
   height: number;
   left: Edge;
   right: Edge;
+  gutter?: GutterMark;
 };
 
 type Edge = { outer: Uint8Array; inner: Uint8Array };

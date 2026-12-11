@@ -8,7 +8,8 @@ import { isOnePageMode, pageNum } from './memo/options';
 import {
   alignedSpreads,
   canAutoAlign,
-  commitSpreadMatches,
+  commitSpreadAlignment,
+  gutterSlots,
   rejectSpread,
   rememberWidePages,
   savedWidePage,
@@ -44,6 +45,7 @@ export const updatePageData = (state: State) => {
           switchFill: !autoAlign && state.option.imgRecognition.pageFill,
           spreads: autoAlign ? alignedSpreads(state.option.dir) : undefined,
           conservative: autoAlign,
+          slots: autoAlign ? gutterSlots(state.option.dir) : undefined,
         },
       );
   if (autoAlign) rememberWidePages(state, newPageList);
@@ -69,7 +71,7 @@ export const updateRecognizedLayout = () => {
 
 export const commitPageData = (state: State) => {
   if (!canAutoAlign(state)) return;
-  const matched = commitSpreadMatches(state);
+  const matched = commitSpreadAlignment(state);
   if (matched || recognitionPending) updatePageData(state);
 };
 
