@@ -103,6 +103,58 @@ describe('chaiNNer reading window', () => {
     state.queue.dispose();
   });
 
+  it('holds new preloads until slower visible originals have been submitted', () => {
+    const state = setup();
+    const visible = target('visible');
+    const next = target('next', 'original', 1);
+    const retained = new Set(['visible', 'next']);
+    state.queue.reconcile([next], retained, { waitingVisible: true });
+    expect(state.pending).toHaveLength(0);
+    state.queue.reconcile([visible, next], retained, { waitingVisible: true });
+    expect(state.pending[0].request.source).toBe('visible');
+    state.pending[0].request.onSubmitted?.(0);
+    expect(state.pending).toHaveLength(1);
+    state.queue.reconcile([visible, next], retained);
+    expect(state.pending[1].request.source).toBe('next');
+    state.queue.dispose();
+  });
+
+  it('keeps the visible priority for repeated URLs and avoids duplicate updates', async () => {
+    const state = setup();
+    const pages = [target('page'), target('page', 'original', 2)];
+    const retained = new Set(['page']);
+    state.queue.reconcile(pages, retained);
+    expect(state.pending).toHaveLength(1);
+    const [{ request, resolve }] = state.pending;
+    expect(request.priority).toBe(0);
+    request.onState('queued');
+    request.onState('processing');
+    request.onState('processing');
+    expect(state.onState).toHaveBeenCalledTimes(2);
+    resolve(new Blob());
+    await vi.waitFor(() => expect(state.onResult).toHaveBeenCalledOnce());
+    state.queue.reconcile(pages, retained);
+    state.queue.reconcile(pages, retained);
+    expect(state.onResult).toHaveBeenCalledOnce();
+    state.queue.dispose();
+  });
+
+  it('does not present a completed result for replacement bytes at the same URL', async () => {
+    const state = setup();
+    const page = { ...target('page'), sourceBlob: new Blob(['old']) };
+    const retained = new Set(['page']);
+    state.queue.reconcile([page], retained);
+    state.pending[0].resolve(new Blob(['original']));
+    await vi.waitFor(() => expect(state.onResult).toHaveBeenCalledOnce());
+    state.queue.reconcile(
+      [{ ...page, sourceBlob: new Blob(['new']) }],
+      retained,
+    );
+    expect(state.objectUrls.revoke).toHaveBeenCalledOnce();
+    expect(state.pending).toHaveLength(2);
+    state.queue.dispose();
+  });
+
   it('unblocks LAN preloads if the visible page upload fails', async () => {
     const state = setup();
     state.queue.reconcile(
@@ -256,7 +308,7 @@ describe('chaiNNer reading window', () => {
   it('reuses recent results on backtracking and evicts changed inputs', async () => {
     const state = setup();
     const page = { ...target('page'), downloadSource: 'blob:one' };
-    const previous = new Map([[page.key, page]]);
+    const previous = { nearbySources: new Map([[page.key, page]]) };
     state.queue.reconcile([page], new Set([page.url]));
     state.pending[0].resolve(new Blob(['original result']));
     await vi.waitFor(() =>
@@ -286,7 +338,7 @@ describe('chaiNNer reading window', () => {
         pageCount: 8,
       },
     };
-    const previous = new Map([[page.key, page]]);
+    const previous = { nearbySources: new Map([[page.key, page]]) };
     const urls = new Set([page.url]);
     state.queue.reconcile([page], urls);
     state.pending[0].resolve(new Blob(['remote result']));
@@ -319,11 +371,9 @@ describe('chaiNNer reading window', () => {
     await vi.waitFor(() =>
       expect(state.objectUrls.create).toHaveBeenCalledTimes(2),
     );
-    state.queue.reconcile(
-      [],
-      new Set(),
-      new Map(pages.toReversed().map((p) => [p.key, p])),
-    );
+    state.queue.reconcile([], new Set(), {
+      nearbySources: new Map(pages.toReversed().map((p) => [p.key, p])),
+    });
     expect(state.objectUrls.revoke).toHaveBeenCalledExactlyOnceWith(
       'blob:result-1',
     );
@@ -339,11 +389,9 @@ describe('chaiNNer reading window', () => {
     await vi.waitFor(() =>
       expect(state.objectUrls.create).toHaveBeenCalledTimes(3),
     );
-    state.queue.reconcile(
-      [],
-      new Set(),
-      new Map(pages.map((page) => [page.key, page])),
-    );
+    state.queue.reconcile([], new Set(), {
+      nearbySources: new Map(pages.map((page) => [page.key, page])),
+    });
     expect(state.objectUrls.revoke).toHaveBeenCalledExactlyOnceWith(
       'blob:result-3',
     );

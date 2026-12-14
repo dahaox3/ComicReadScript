@@ -3,7 +3,7 @@
 // @name:en         ComicRead chaiNNer
 // @name:ru         ComicRead chaiNNer
 // @namespace       dahaox3/ComicReadScript/chainner
-// @version         12.15.0-chainner.17
+// @version         12.15.0-chainner.18
 // @description     为漫画站增加双页阅读、翻译等优化体验的增强功能。百合会（记录阅读历史、自动签到等）、百合会新站、E-Hentai（关联外站、快捷收藏、标签染色、识别广告页等）、nhentai（彻底屏蔽漫画、无限滚动）、Yurifans（自动签到）、拷贝漫画(copymanga)（显示最后阅读记录、解锁隐藏漫画）、再漫画、漫画柜(manhuagui)、动漫屋(dm5)、mangabz、komiic、無限動漫、绅士漫画(wnacg)、禁漫天堂、NoyAcg、熱辣漫畫、hanime1、E-Hentai 镜像站、hitomi、hdoujin、SchaleNetwork、nude-moon、HentaiZap、IMHentai、HentaiEra、HentaiEnvy、EAHentai、HentaiNexus、AsmHentai、3Hentai、MangaDex、welovemanga、kisslove(klz9)、Pawchive、kemono、nekohouse、Pixiv、微博、明日方舟泰拉记事社、Postimages、ニコニコ漫画、最前線、芸能ヌード、Suwayomi、LANraragi
 // @description:en  Add dual-page reading, translation and other enhancements to comic sites. E-Hentai (Associate nhentai, Quick favorite, Colorize tags, Floating tag list, etc.) | nhentai (Totally block comics, Auto page turning) | E-Hentai 镜像站 | hitomi | hdoujin | SchaleNetwork | nude-moon | HentaiZap | IMHentai | HentaiEra | HentaiEnvy | EAHentai | HentaiNexus | AsmHentai | 3Hentai | Pawchive | kemono | nekohouse | MangaDex | welovemanga | kisslove(klz9)
 // @description:ru  Добавляет расширенные функции для удобства на сайт, такие как двухстраничный режим и перевод.
@@ -4806,6 +4806,8 @@ var BridgeClient = class {
 	binaryUpload = false;
 	inlineResult = false;
 	waitForState = false;
+	fingerprint = "";
+	tickets = /* @__PURE__ */ new WeakMap();
 	baseUrl;
 	lan;
 	remote;
@@ -4871,17 +4873,48 @@ var BridgeClient = class {
 	async status(signal) {
 		const status = this.remote ? await this.relay("status", {}, { signal }) : await this.api("/status", { signal });
 		if (status.protocol !== 1 || !status.fingerprint || this.remote && status.chapter_requests !== true) throw new Error("Unsupported chaiNNer image service.");
+		if (this.fingerprint !== status.fingerprint) {
+			this.fingerprint = status.fingerprint;
+			this.tickets = /* @__PURE__ */ new WeakMap();
+		}
 		this.binaryUpload = status.binary_upload === true;
 		this.inlineResult = status.inline_result === true;
 		this.waitForState = !this.remote && status.wait_for_state === true;
 		return status;
 	}
+	async readTicket(ticket, { signal, onState }) {
+		const deadline = Date.now() + 6e4;
+		while (true) {
+			signal.throwIfAborted();
+			onState("receiving");
+			try {
+				return await this.api(\`/cache/\${ticket}\`, {
+					responseType: "blob",
+					timeout: 6e4,
+					signal
+				});
+			} catch (error) {
+				if (!(error instanceof BridgeHttpError)) throw error;
+				if (error.status === 404) return;
+				if (![429, 503].includes(error.status) || Date.now() >= deadline) throw error;
+				onState("queued");
+				await delay(signal, 300);
+			}
+		}
+	}
 	async process(imageRequest) {
 		const { source, id, signal, onState, chapterPage } = imageRequest;
 		if (this.remote && !chapterPage) throw new Error("Open a public chapter page to use Colab upscaling.");
+		const { tickets } = this;
 		let blob;
 		if (!this.remote) {
 			blob = imageRequest.sourceBlob;
+			const ticket = blob && tickets.get(blob);
+			if (blob && ticket) {
+				const cached = await this.readTicket(ticket, imageRequest);
+				if (cached) return cached;
+				if (tickets.get(blob) === ticket) tickets.delete(blob);
+			}
 			if (!blob) {
 				onState("downloading");
 				blob = await request.downloadImg(source, {
@@ -4961,6 +4994,7 @@ var BridgeClient = class {
 			for (let i = 0; i < decoded.length; i++) bytes[i] = decoded.codePointAt(i) ?? 0;
 			return new Blob([bytes], { type: mime });
 		}
+		if (imageRequest.sourceBlob && job.cache_ticket && /^[a-f0-9]{32}$/u.test(job.cache_ticket)) tickets.set(imageRequest.sourceBlob, job.cache_ticket);
 		return await this.api(\`/jobs/\${id}/result\`, {
 			responseType: "blob",
 			timeout: 6e4,
@@ -4981,6 +5015,7 @@ var BridgeClient = class {
 		});
 	}
 	clearCache() {
+		this.tickets = /* @__PURE__ */ new WeakMap();
 		return this.remote ? this.relay("clear") : this.api("/cache", { method: "DELETE" });
 	}
 };
@@ -5011,12 +5046,14 @@ const matchesInput = (saved, current) => {
 	const previousPage = saved.chapterPage;
 	const currentPage = current.chapterPage;
 	if (previousPage || currentPage) return saved.source === current.source && previousPage?.chapter === currentPage?.chapter && previousPage?.page === currentPage?.page && previousPage?.pageCount === currentPage?.pageCount;
+	if (saved.sourceBlob && current.sourceBlob && saved.sourceBlob !== current.sourceBlob) return false;
 	const source = inputSource(current);
 	return saved.source === source || saved.downloadSource === source;
 };
 const NEARBY_RESULT_BYTES = 33554432;
 var ReadingQueue = class {
 	desired = /* @__PURE__ */ new Map();
+	waitingVisible = false;
 	tasks = /* @__PURE__ */ new Map();
 	results = /* @__PURE__ */ new Map();
 	attempted = /* @__PURE__ */ new Set();
@@ -5056,8 +5093,14 @@ var ReadingQueue = class {
 		task.releasing = true;
 		this.processor.cancel(task.id).catch(() => this.processor.cancel(task.id)).catch(() => {});
 	}
-	reconcile(targets, retainUrls, nearbySources) {
-		this.desired = new Map(targets.map((target) => [target.key, target]));
+	reconcile(targets, retainUrls, { nearbySources, waitingVisible = false } = {}) {
+		this.waitingVisible = waitingVisible;
+		const previous = this.desired;
+		this.desired = /* @__PURE__ */ new Map();
+		for (const target of targets) {
+			const saved = this.desired.get(target.key);
+			if (!saved || target.priority < saved.priority) this.desired.set(target.key, target);
+		}
 		for (const [key, task] of this.tasks) {
 			const target = this.desired.get(key);
 			if (!target || !matchesInput(task.target, target)) {
@@ -5083,10 +5126,7 @@ var ReadingQueue = class {
 		}
 		for (const [key, result] of this.results) {
 			const target = this.desired.get(key);
-			if (target && matchesInput(result.target, target)) {
-				result.detached = false;
-				continue;
-			}
+			if (target && matchesInput(result.target, target)) continue;
 			if (!target && retainUrls.has(result.target.url) && key.endsWith("\\0original")) continue;
 			if (keepNearby.has(key)) {
 				if (!result.detached) this.onResult(result.target, void 0);
@@ -5099,14 +5139,18 @@ var ReadingQueue = class {
 			this.attempted.delete(key);
 		}
 		for (const key of this.attempted) if (!this.desired.has(key) && !this.results.has(key)) this.attempted.delete(key);
-		for (const target of targets) {
+		for (const target of this.desired.values()) {
 			const result = this.results.get(target.key);
-			if (result) this.onResult(target, result.url);
+			if (result && (result.detached || !previous.has(target.key))) {
+				result.detached = false;
+				this.onResult(target, result.url);
+			}
 		}
 		this.startDesired();
 	}
 	startDesired() {
 		for (const target of this.desired.values()) if (target.priority === 0) this.start(target);
+		if (this.waitingVisible) return;
 		const running = [...this.tasks.values()];
 		if (running.some((t) => t.priority === 0 && t.submittedPriority !== 0)) return;
 		let available = this.preloadLimit - running.filter((t) => t.priority > 0).length;
@@ -5130,7 +5174,8 @@ var ReadingQueue = class {
 			target
 		};
 		this.tasks.set(target.key, task);
-		this.onState(target, "queued");
+		let lastState = "queued";
+		this.onState(target, lastState);
 		this.processor.process({
 			source: inputSource(target),
 			sourceBlob: target.sourceBlob,
@@ -5150,7 +5195,9 @@ var ReadingQueue = class {
 			},
 			signal: controller.signal,
 			onState: (state) => {
-				if (this.tasks.get(target.key) === task) this.onState(target, state);
+				if (lastState === state || this.tasks.get(target.key) !== task) return;
+				lastState = state;
+				this.onState(target, state);
 			}
 		}).then((blob) => {
 			if (controller.signal.aborted || this.tasks.get(target.key) !== task || !this.desired.has(target.key)) return;
@@ -5203,6 +5250,11 @@ let reconnect;
 let targets = [];
 let retainUrls = /* @__PURE__ */ new Set();
 let nearbySources = /* @__PURE__ */ new Map();
+let waitingVisible = false;
+const syncQueue = () => queue?.reconcile(targets, retainUrls, {
+	nearbySources,
+	waitingVisible
+});
 const [retryVersion, setRetryVersion] = solid_js.createSignal(0);
 const [chainnerConnection, setChainnerConnection] = solid_js.createSignal("");
 const updateImage = (target, url) => {
@@ -5293,7 +5345,7 @@ const start = async (key) => {
 		({fingerprint} = status);
 		syncCompletionVersion(processor, fingerprint);
 		queue = makeQueue(processor);
-		queue.reconcile(targets, retainUrls, nearbySources);
+		syncQueue();
 		setChainnerConnection(helper.t("chainner.connected"));
 		let checking = false;
 		heartbeat = setInterval(() => {
@@ -5306,7 +5358,7 @@ const start = async (key) => {
 					syncCompletionVersion(processor, fingerprint);
 					queue?.dispose();
 					queue = makeQueue(processor);
-					queue.reconcile(targets, retainUrls, nearbySources);
+					syncQueue();
 				}
 				return setChainnerConnection(helper.t(next.paused ? "chainner.paused" : "chainner.connected"));
 			}).catch((error) => {
@@ -5400,12 +5452,14 @@ helper.createEffectOn(() => {
 	}
 	const retained = /* @__PURE__ */ new Set();
 	const readingTargets = [];
+	let loadingVisible = false;
 	for (const index of indexes) {
 		const url = store.imgList[index];
 		const img = store.imgMap[url];
 		if (!img) continue;
 		retained.add(url);
 		const { original, ...input } = inputFor(index, url, img);
+		if (!remote && current.has(index) && img.src && (img.loadType === "loading" || img.loadType === "wait")) loadingVisible = true;
 		if (remote ? !original : img.loadType !== "loaded" || img.translationType === "wait") continue;
 		readingTargets.push({
 			...input,
@@ -5418,13 +5472,15 @@ helper.createEffectOn(() => {
 		key,
 		nearby,
 		retained,
-		readingTargets
+		readingTargets,
+		loadingVisible
 	};
 }, (reading) => {
 	if (!reading?.retained.size) {
 		if (configuration) {
 			configuration = "";
 			targets = [];
+			waitingVisible = false;
 			retainUrls.clear();
 			nearbySources.clear();
 			stop();
@@ -5436,7 +5492,8 @@ helper.createEffectOn(() => {
 	retainUrls = reading.retained;
 	nearbySources = reading.nearby;
 	targets = reading.readingTargets;
-	if (configuration === key) queue?.reconcile(targets, retainUrls, nearbySources);
+	waitingVisible = reading.loadingVisible;
+	if (configuration === key) syncQueue();
 	else {
 		configuration = key;
 		start(key);

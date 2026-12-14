@@ -4,6 +4,7 @@ export type ChapterPage = { chapter: string; page: number; pageCount: number };
 export type ReadingInput = {
   source: string;
   downloadSource?: string;
+  sourceBlob?: Blob;
   chapterPage?: ChapterPage;
 };
 
@@ -11,7 +12,6 @@ export type ReadingTarget = ReadingInput & {
   key: string;
   url: string;
   priority: number;
-  sourceBlob?: Blob;
 };
 
 export type ImageProcessor = {
@@ -89,6 +89,12 @@ const matchesInput = (saved: ReadingInput, current: ReadingInput) => {
       previousPage?.pageCount === currentPage?.pageCount
     );
   // Releasing an original Blob restores its URL. A new Blob may have new pixels.
+  if (
+    saved.sourceBlob &&
+    current.sourceBlob &&
+    saved.sourceBlob !== current.sourceBlob
+  )
+    return false;
   const source = inputSource(current);
   return saved.source === source || saved.downloadSource === source;
 };
@@ -97,6 +103,7 @@ const NEARBY_RESULT_BYTES = 32 * 1024 * 1024;
 
 export class ReadingQueue {
   private desired = new Map<string, ReadingTarget>();
+  private waitingVisible = false;
   private readonly tasks = new Map<string, Task>();
   private readonly results = new Map<
     string,
@@ -165,9 +172,22 @@ export class ReadingQueue {
   reconcile(
     targets: ReadingTarget[],
     retainUrls: Set<string>,
-    nearbySources?: ReadonlyMap<string, ReadingInput>,
+    {
+      nearbySources,
+      waitingVisible = false,
+    }: {
+      nearbySources?: ReadonlyMap<string, ReadingInput>;
+      waitingVisible?: boolean;
+    } = {},
   ) {
-    this.desired = new Map(targets.map((target) => [target.key, target]));
+    this.waitingVisible = waitingVisible;
+    const previous = this.desired;
+    this.desired = new Map();
+    for (const target of targets) {
+      const saved = this.desired.get(target.key);
+      if (!saved || target.priority < saved.priority)
+        this.desired.set(target.key, target);
+    }
     for (const [key, task] of this.tasks) {
       const target = this.desired.get(key);
       if (!target || !matchesInput(task.target, target)) {
@@ -197,10 +217,7 @@ export class ReadingQueue {
     }
     for (const [key, result] of this.results) {
       const target = this.desired.get(key);
-      if (target && matchesInput(result.target, target)) {
-        result.detached = false;
-        continue;
-      }
+      if (target && matchesInput(result.target, target)) continue;
       // Keep the original while the user switches to its translated variant.
       if (
         !target &&
@@ -221,9 +238,12 @@ export class ReadingQueue {
     for (const key of this.attempted)
       if (!this.desired.has(key) && !this.results.has(key))
         this.attempted.delete(key);
-    for (const target of targets) {
+    for (const target of this.desired.values()) {
       const result = this.results.get(target.key);
-      if (result) this.onResult(target, result.url);
+      if (result && (result.detached || !previous.has(target.key))) {
+        result.detached = false;
+        this.onResult(target, result.url);
+      }
     }
     this.startDesired();
   }
@@ -232,6 +252,9 @@ export class ReadingQueue {
     // Visible images claim the service before later pages compete for bandwidth.
     for (const target of this.desired.values())
       if (target.priority === 0) this.start(target);
+    // A slower visible original may still be loading while the next page
+    // is ready. Don't put new preloads in front of it on the GPU.
+    if (this.waitingVisible) return;
     const running = [...this.tasks.values()];
     if (running.some((t) => t.priority === 0 && t.submittedPriority !== 0))
       return;
@@ -260,7 +283,8 @@ export class ReadingQueue {
       target,
     };
     this.tasks.set(target.key, task);
-    this.onState(target, 'queued');
+    let lastState = 'queued';
+    this.onState(target, lastState);
     void this.processor
       .process({
         source: inputSource(target),
@@ -281,7 +305,10 @@ export class ReadingQueue {
         },
         signal: controller.signal,
         onState: (state) => {
-          if (this.tasks.get(target.key) === task) this.onState(target, state);
+          if (lastState === state || this.tasks.get(target.key) !== task)
+            return;
+          lastState = state;
+          this.onState(target, state);
         },
       })
       .then((blob) => {

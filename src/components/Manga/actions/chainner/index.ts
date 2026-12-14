@@ -60,6 +60,9 @@ let reconnect: ReturnType<typeof setTimeout> | undefined;
 let targets: ReadingTarget[] = [];
 let retainUrls = new Set<string>();
 let nearbySources = new Map<string, ReadingInput>();
+let waitingVisible = false;
+const syncQueue = () =>
+  queue?.reconcile(targets, retainUrls, { nearbySources, waitingVisible });
 const [retryVersion, setRetryVersion] = createSignal(0);
 export const [chainnerConnection, setChainnerConnection] = createSignal('');
 
@@ -171,7 +174,7 @@ const start = async (key: string) => {
     ({ fingerprint } = status);
     syncCompletionVersion(processor, fingerprint);
     queue = makeQueue(processor);
-    queue.reconcile(targets, retainUrls, nearbySources);
+    syncQueue();
     setChainnerConnection(t('chainner.connected'));
     let checking = false;
     heartbeat = setInterval(
@@ -187,7 +190,7 @@ const start = async (key: string) => {
               syncCompletionVersion(processor, fingerprint);
               queue?.dispose();
               queue = makeQueue(processor);
-              queue.reconcile(targets, retainUrls, nearbySources);
+              syncQueue();
             }
             return setChainnerConnection(
               t(next.paused ? 'chainner.paused' : 'chainner.connected'),
@@ -303,12 +306,20 @@ createEffectOn(
     }
     const retained = new Set<string>();
     const readingTargets: ReadingTarget[] = [];
+    let loadingVisible = false;
     for (const index of indexes) {
       const url = store.imgList[index];
       const img = store.imgMap[url];
       if (!img) continue;
       retained.add(url);
       const { original, ...input } = inputFor(index, url, img);
+      if (
+        !remote &&
+        current.has(index) &&
+        img.src &&
+        (img.loadType === 'loading' || img.loadType === 'wait')
+      )
+        loadingVisible = true;
       if (
         remote
           ? !original
@@ -322,13 +333,14 @@ createEffectOn(
         sourceBlob: !remote && original ? getOriginalBytes(img) : undefined,
       });
     }
-    return { key, nearby, retained, readingTargets };
+    return { key, nearby, retained, readingTargets, loadingVisible };
   },
   (reading) => {
     if (!reading?.retained.size) {
       if (configuration) {
         configuration = '';
         targets = [];
+        waitingVisible = false;
         retainUrls.clear();
         nearbySources.clear();
         stop();
@@ -340,8 +352,9 @@ createEffectOn(
     retainUrls = reading.retained;
     nearbySources = reading.nearby;
     targets = reading.readingTargets;
+    waitingVisible = reading.loadingVisible;
     if (configuration === key) {
-      queue?.reconcile(targets, retainUrls, nearbySources);
+      syncQueue();
     } else {
       configuration = key;
       void start(key);

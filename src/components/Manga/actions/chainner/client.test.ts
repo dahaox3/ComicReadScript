@@ -141,6 +141,127 @@ describe('chaiNNer client', () => {
     expect(transport.request.mock.calls[1][1].data).toBe(sourceBlob);
   });
 
+  it.each([config.serverUrl, 'http://192.168.1.12:5004'])(
+    'reads an offscreen result without uploading or subscribing again at %s',
+    async (serverUrl) => {
+      const client = new BridgeClient({ ...config, serverUrl });
+      const sourceBlob = new Blob(['first']);
+      const result = new Blob(['upscaled'], { type: 'image/png' });
+      const cache_ticket = 'c'.repeat(32);
+      const input = {
+        source: 'blob:first',
+        sourceBlob,
+        id: 'first',
+        priority: 0,
+        signal: new AbortController().signal,
+        onState: vi.fn<(state: string) => void>(),
+        onSending: vi.fn<() => void>(),
+      };
+      transport.request
+        .mockResolvedValueOnce(
+          response(200, { protocol: 1, fingerprint: 'a', binary_upload: true }),
+        )
+        .mockResolvedValueOnce(response(200, { state: 'ready', cache_ticket }))
+        .mockResolvedValueOnce(response(200, result))
+        .mockResolvedValueOnce(response(200, result));
+      await client.status();
+      await expect(client.process(input)).resolves.toBe(result);
+      await expect(client.process({ ...input, id: 'again' })).resolves.toBe(
+        result,
+      );
+      expect(input.onSending).toHaveBeenCalledOnce();
+      expect(transport.request).toHaveBeenCalledTimes(4);
+      expect(transport.request.mock.calls[3][0]).toBe(
+        `${serverUrl}/v1/cache/${cache_ticket}`,
+      );
+      expect(transport.request.mock.calls[3][1].data).toBeUndefined();
+      expect(transport.downloadImg).not.toHaveBeenCalled();
+
+      // The same URL with new bytes must not reuse the old result.
+      const replacement = new Blob(['second']);
+      transport.request
+        .mockResolvedValueOnce(response(200, { state: 'ready' }))
+        .mockResolvedValueOnce(response(200, result));
+      await client.process({
+        ...input,
+        id: 'changed',
+        sourceBlob: replacement,
+      });
+      expect(transport.request.mock.calls[4][1].data).toBe(replacement);
+    },
+  );
+
+  it('reuploads after ticket eviction and forgets tickets on a workflow change', async () => {
+    const client = new BridgeClient(config);
+    const sourceBlob = new Blob(['encoded original']);
+    const result = new Blob(['image'], { type: 'image/png' });
+    const cache_ticket = 'a'.repeat(32);
+    const input = {
+      source: 'blob:test',
+      sourceBlob,
+      priority: 0,
+      signal: new AbortController().signal,
+      onState: vi.fn<(state: string) => void>(),
+    };
+    const status = (fingerprint: string) =>
+      response(200, { protocol: 1, fingerprint, binary_upload: true });
+    const ready = response(200, { state: 'ready', cache_ticket });
+    transport.request
+      .mockResolvedValueOnce(status('a'))
+      .mockResolvedValueOnce(ready)
+      .mockResolvedValueOnce(response(200, result))
+      .mockResolvedValueOnce(status('a'))
+      .mockResolvedValueOnce(response(404, new Blob(['evicted'])))
+      .mockResolvedValueOnce(ready)
+      .mockResolvedValueOnce(response(200, result))
+      .mockResolvedValueOnce(status('b'))
+      .mockResolvedValueOnce(ready)
+      .mockResolvedValueOnce(response(200, result));
+    for (const id of ['first', 'second', 'third']) {
+      await client.status();
+      await expect(client.process({ ...input, id })).resolves.toBe(result);
+    }
+    expect(transport.request.mock.calls[4][0]).toContain('/cache/');
+    for (const i of [1, 5, 8])
+      expect(transport.request.mock.calls[i][1].data).toBe(sourceBlob);
+    expect(transport.downloadImg).not.toHaveBeenCalled();
+  });
+
+  it('retries busy cache reads without uploads and stops when the page leaves', async () => {
+    const client = new BridgeClient(config);
+    const sourceBlob = new Blob(['original']);
+    const result = new Blob(['upscaled'], { type: 'image/png' });
+    const controller = new AbortController();
+    const input = {
+      source: 'blob:page',
+      sourceBlob,
+      priority: 0,
+      signal: controller.signal,
+      onState: vi.fn<(state: string) => void>(),
+      onSending: vi.fn<() => void>(),
+    };
+    transport.request
+      .mockResolvedValueOnce(
+        response(200, { state: 'ready', cache_ticket: 'd'.repeat(32) }),
+      )
+      .mockResolvedValueOnce(response(200, result))
+      .mockResolvedValueOnce(response(503, {}))
+      .mockResolvedValueOnce(response(200, result))
+      .mockResolvedValueOnce(response(429, {}));
+    await client.process({ ...input, id: 'first' });
+    const retry = client.process({ ...input, id: 'retry' });
+    await vi.advanceTimersByTimeAsync(300);
+    await expect(retry).resolves.toBe(result);
+    const cancelled = client.process({ ...input, id: 'cancel' });
+    await vi.advanceTimersByTimeAsync(1);
+    controller.abort();
+    await expect(cancelled).rejects.toMatchObject({ name: 'AbortError' });
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(input.onSending).toHaveBeenCalledOnce();
+    expect(transport.request).toHaveBeenCalledTimes(5);
+    expect(transport.downloadImg).not.toHaveBeenCalled();
+  });
+
   it('sends only chapter metadata to a Colab relay and receives the processed page', async () => {
     const serverUrl = 'https://script.google.com/macros/s/fake-deployment/exec';
     const token = 'test-mobile-token-0123456789-abcdef';

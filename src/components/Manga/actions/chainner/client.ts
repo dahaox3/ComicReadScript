@@ -17,6 +17,7 @@ export type BridgeJob = {
   id: string;
   state: 'queued' | 'processing' | 'ready' | 'cancelled' | 'failed';
   cached: boolean;
+  cache_ticket?: string;
   error?: string;
   image?: string;
   mime?: string;
@@ -89,6 +90,9 @@ export class BridgeClient {
   private binaryUpload = false;
   private inlineResult = false;
   private waitForState = false;
+  private fingerprint = '';
+  // A Blob is immutable. URLs may be reused for new pixels, so never key by URL.
+  private tickets = new WeakMap<Blob, string>();
   readonly baseUrl: string;
   readonly lan: boolean;
   readonly remote: boolean;
@@ -185,19 +189,54 @@ export class BridgeClient {
       (this.remote && status.chapter_requests !== true)
     )
       throw new Error('Unsupported chaiNNer image service.');
+    if (this.fingerprint !== status.fingerprint) {
+      this.fingerprint = status.fingerprint;
+      this.tickets = new WeakMap();
+    }
     this.binaryUpload = status.binary_upload === true;
     this.inlineResult = status.inline_result === true;
     this.waitForState = !this.remote && status.wait_for_state === true;
     return status;
   }
 
+  private async readTicket(ticket: string, { signal, onState }: ImageRequest) {
+    const deadline = Date.now() + 60_000;
+    while (true) {
+      signal.throwIfAborted();
+      onState('receiving');
+      try {
+        // Reading the cache creates no job that needs cancellation or release.
+        return await this.api<Blob>(`/cache/${ticket}`, {
+          responseType: 'blob',
+          timeout: 60_000,
+          signal,
+        });
+      } catch (error) {
+        if (!(error instanceof BridgeHttpError)) throw error;
+        if (error.status === 404) return;
+        if (![429, 503].includes(error.status) || Date.now() >= deadline)
+          throw error;
+        onState('queued');
+        await delay(signal, 300);
+      }
+    }
+  }
+
   async process(imageRequest: ImageRequest): Promise<Blob> {
     const { source, id, signal, onState, chapterPage } = imageRequest;
     if (this.remote && !chapterPage)
       throw new Error('Open a public chapter page to use Colab upscaling.');
+    const { tickets } = this;
     let blob: Blob | undefined;
     if (!this.remote) {
       blob = imageRequest.sourceBlob;
+      const ticket = blob && tickets.get(blob);
+      if (blob && ticket) {
+        const cached = await this.readTicket(ticket, imageRequest);
+        if (cached) return cached;
+        // Eviction, cache clear or a restarted bridge. Upload the same bytes.
+        if (tickets.get(blob) === ticket) tickets.delete(blob);
+      }
       if (!blob) {
         onState('downloading');
         blob = await downloadImg(source, { signal, noTip: true });
@@ -310,6 +349,12 @@ export class BridgeClient {
         bytes[i] = decoded.codePointAt(i) ?? 0;
       return new Blob([bytes], { type: mime });
     }
+    if (
+      imageRequest.sourceBlob &&
+      job.cache_ticket &&
+      /^[a-f0-9]{32}$/u.test(job.cache_ticket)
+    )
+      tickets.set(imageRequest.sourceBlob, job.cache_ticket);
     return await this.api<Blob>(`/jobs/${id}/result`, {
       responseType: 'blob',
       timeout: 60_000,
@@ -332,6 +377,7 @@ export class BridgeClient {
   }
 
   clearCache() {
+    this.tickets = new WeakMap();
     return this.remote
       ? this.relay('clear')
       : this.api('/cache', { method: 'DELETE' });
