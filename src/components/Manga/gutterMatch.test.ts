@@ -44,6 +44,62 @@ describe('binding margins', () => {
     ).toBe(0);
   });
 
+  it('aligns a white opener with black gutters after a gap in the frames', () => {
+    const height = 192;
+    const width = 2 * gutterStripWidth;
+    const measure = (side: GutterSide, dark: boolean, rows = height) => {
+      const pixels = new Uint8ClampedArray(width * height * 4).fill(255);
+      for (let y = 0; y < rows; y += 1) {
+        for (let x = 0; x < 13; x += 1) {
+          const column = side === 'left' ? x : width - 1 - x;
+          const offset = (y * width + column) * 4;
+          if (dark || x === 12) pixels.fill(12, offset, offset + 3);
+        }
+      }
+      return measureGutters(pixels, height);
+    };
+    const right = measure('right', false)!;
+    const darkLeft = measure('left', true)!;
+    const darkRight = measure('right', true)!;
+    const evidence = new Map([
+      [0, right],
+      [4, right],
+      [7, darkLeft],
+      [8, darkRight],
+      [9, darkLeft],
+    ]);
+    expect([...confirmGutters(evidence)]).toStrictEqual([
+      [4, 'right'],
+      [7, 'left'],
+      [8, 'right'],
+      [9, 'left'],
+    ]);
+    evidence.set(2, { left: [], right: [frame(12, 0.56)] });
+    expect(confirmGutters(evidence).get(0)).toBe('right');
+    expect(confirmGutters(evidence).has(2)).toBe(false);
+    evidence.set(2, { left: [frame(12, 0.56)], right: [] });
+    expect(confirmGutters(evidence).has(0)).toBe(false);
+    expect(measure('left', true, 145)).toBeUndefined();
+  });
+
+  it('does not count weak frames as votes or chain them across a long gap', () => {
+    const weak = { left: [], right: [frame(10, 0.55)] };
+    const evidence = new Map([
+      [0, mark('right')],
+      [1, mark('left')],
+      [2, weak],
+      [3, mark('left')],
+    ]);
+    expect(confirmGutters(evidence).size).toBe(0);
+    evidence.delete(1);
+    evidence.delete(3);
+    evidence.set(4, weak);
+    evidence.set(6, mark('right'));
+    evidence.set(7, mark('left'));
+    evidence.set(9, mark('left'));
+    expect(confirmGutters(evidence).size).toBe(0);
+  });
+
   it('requires two pages on each side and a repeated frame inset', () => {
     const evidence = new Map([
       [0, mark('right')],

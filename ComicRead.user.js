@@ -3,7 +3,7 @@
 // @name:en         ComicRead chaiNNer
 // @name:ru         ComicRead chaiNNer
 // @namespace       dahaox3/ComicReadScript/chainner
-// @version         12.15.0-chainner.18
+// @version         12.15.0-chainner.19
 // @description     为漫画站增加双页阅读、翻译等优化体验的增强功能。百合会（记录阅读历史、自动签到等）、百合会新站、E-Hentai（关联外站、快捷收藏、标签染色、识别广告页等）、nhentai（彻底屏蔽漫画、无限滚动）、Yurifans（自动签到）、拷贝漫画(copymanga)（显示最后阅读记录、解锁隐藏漫画）、再漫画、漫画柜(manhuagui)、动漫屋(dm5)、mangabz、komiic、無限動漫、绅士漫画(wnacg)、禁漫天堂、NoyAcg、熱辣漫畫、hanime1、E-Hentai 镜像站、hitomi、hdoujin、SchaleNetwork、nude-moon、HentaiZap、IMHentai、HentaiEra、HentaiEnvy、EAHentai、HentaiNexus、AsmHentai、3Hentai、MangaDex、welovemanga、kisslove(klz9)、Pawchive、kemono、nekohouse、Pixiv、微博、明日方舟泰拉记事社、Postimages、ニコニコ漫画、最前線、芸能ヌード、Suwayomi、LANraragi
 // @description:en  Add dual-page reading, translation and other enhancements to comic sites. E-Hentai (Associate nhentai, Quick favorite, Colorize tags, Floating tag list, etc.) | nhentai (Totally block comics, Auto page turning) | E-Hentai 镜像站 | hitomi | hdoujin | SchaleNetwork | nude-moon | HentaiZap | IMHentai | HentaiEra | HentaiEnvy | EAHentai | HentaiNexus | AsmHentai | 3Hentai | Pawchive | kemono | nekohouse | MangaDex | welovemanga | kisslove(klz9)
 // @description:ru  Добавляет расширенные функции для удобства на сайт, такие как двухстраничный режим и перевод.
@@ -3939,11 +3939,16 @@ const findFrames = (rgba, height, side) => {
 	const strip = 24;
 	const bands = Array.from({ length: 4 }, () => new Uint16Array(strip));
 	const rows = height - 16;
+	const edge = side === "left" ? 0 : 47;
+	const step = side === "left" ? 1 : -1;
+	let darkRows = 0;
+	for (let y = 8; y < height - 8; y += 1) if (luminanceAt(rgba, (y * 2 * strip + edge) * 4) <= 32) darkRows += 1;
+	const dark = darkRows >= rows * .85;
 	for (let y = 8; y < height - 8; y += 1) {
-		const line = y * 2 * strip;
+		const start = y * 2 * strip + edge;
 		for (let x = 0; x < strip; x += 1) {
-			const column = side === "left" ? x : 47 - x;
-			if (luminanceAt(rgba, (line + column) * 4) > 184) continue;
+			const luma = luminanceAt(rgba, (start + step * x) * 4);
+			if ((dark ? 255 - luma : luma) > 184) continue;
 			bands[Math.floor((y - 8) * 4 / rows)][x] += 1;
 			break;
 		}
@@ -3990,17 +3995,23 @@ const confirmGutters = (profiles) => {
 	};
 	for (let inset = minInset; inset <= maxInset; inset += 1) {
 		const run = [];
+		let bridge;
 		for (const [index, profile] of pages) {
 			const left = coverageNear(profile.left, inset);
 			const right = coverageNear(profile.right, inset);
-			if (Math.max(left, right) < .58 || Math.abs(left - right) < .16) continue;
+			if (Math.abs(left - right) < .16) continue;
 			const entry = [index, left > right ? "left" : "right"];
 			const last = run.at(-1);
-			if (last && (index - last[0] > 3 || phase(entry) !== phase(last))) {
+			if (Math.max(left, right) < .58) {
+				if (last && index - last[0] <= 3 && phase(entry) === phase(last)) bridge = entry;
+				continue;
+			}
+			if (last && (index - (bridge ?? last)[0] > 3 || phase(entry) !== phase(last))) {
 				finishRun(run);
 				run.length = 0;
 			}
 			run.push(entry);
+			bridge = void 0;
 		}
 		finishRun(run);
 	}

@@ -19,11 +19,20 @@ const findFrames = (
   const strip = gutterStripWidth;
   const bands = Array.from({ length: 4 }, () => new Uint16Array(strip));
   const rows = height - 16;
+  const edge = side === 'left' ? 0 : 2 * strip - 1;
+  const step = side === 'left' ? 1 : -1;
+  // Flashbacks often have solid black gutters. Require a consistently dark
+  // edge so isolated panels with heavy ink cannot reverse the contrast.
+  let darkRows = 0;
   for (let y = 8; y < height - 8; y += 1) {
-    const line = y * 2 * strip;
+    if (luminanceAt(rgba, (y * 2 * strip + edge) * 4) <= 32) darkRows += 1;
+  }
+  const dark = darkRows >= rows * 0.85;
+  for (let y = 8; y < height - 8; y += 1) {
+    const start = y * 2 * strip + edge;
     for (let x = 0; x < strip; x += 1) {
-      const column = side === 'left' ? x : 2 * strip - 1 - x;
-      if (luminanceAt(rgba, (line + column) * 4) > 184) continue;
+      const luma = luminanceAt(rgba, (start + step * x) * 4);
+      if ((dark ? 255 - luma : luma) > 184) continue;
       bands[Math.floor(((y - 8) * 4) / rows)][x] += 1;
       break;
     }
@@ -84,18 +93,29 @@ export const confirmGutters = (
 
   for (let inset = minInset; inset <= maxInset; inset += 1) {
     const run: PageMark[] = [];
+    let bridge: PageMark | undefined;
     for (const [index, profile] of pages) {
       const left = coverageNear(profile.left, inset);
       const right = coverageNear(profile.right, inset);
-      if (Math.max(left, right) < 0.58 || Math.abs(left - right) < 0.16)
-        continue;
+      if (Math.abs(left - right) < 0.16) continue;
       const entry: PageMark = [index, left > right ? 'left' : 'right'];
       const last = run.at(-1);
-      if (last && (index - last[0] > 3 || phase(entry) !== phase(last))) {
+      // A partly obscured frame can bridge two strong marks of the same
+      // phase, but never votes for a layout or extends another weak mark.
+      if (Math.max(left, right) < 0.58) {
+        if (last && index - last[0] <= 3 && phase(entry) === phase(last))
+          bridge = entry;
+        continue;
+      }
+      if (
+        last &&
+        (index - (bridge ?? last)[0] > 3 || phase(entry) !== phase(last))
+      ) {
         finishRun(run);
         run.length = 0;
       }
       run.push(entry);
+      bridge = undefined;
     }
     finishRun(run);
   }
